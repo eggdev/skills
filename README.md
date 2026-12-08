@@ -44,6 +44,21 @@ flattening the writer's voice. MIT; the upstream `LICENSE` is retained in the sk
 [`i-have-adhd`](skills/i-have-adhd/) - Shape output for a reader with ADHD: lead with the next action, number multi-step work, restate state across turns, suppress tangents, give specific time estimates, make wins visible.
 
 
+**[Jake Schincariol](https://github.com/Jakeschincariol)** — [Jakeschincariol/founder-skill](https://github.com/Jakeschincariol/founder-skill)
+Eleven skills that test a business before you launch it, run in order: [`founder-board`](skills/founder-board/),
+[`founder-competitors`](skills/founder-competitors/), [`founder-consumer`](skills/founder-consumer/),
+[`founder-pricing`](skills/founder-pricing/), [`founder-offer`](skills/founder-offer/),
+[`founder-cfo`](skills/founder-cfo/), [`founder-marketing`](skills/founder-marketing/),
+[`founder-brand`](skills/founder-brand/), [`founder-ops`](skills/founder-ops/),
+[`founder-launch`](skills/founder-launch/), [`founder-plan`](skills/founder-plan/). MIT; each skill
+keeps the upstream `LICENSE`. The `description` frontmatter is flattened to one line so `equip` can
+list it, and `${CLAUDE_SKILL_DIR}` in the scripts' paths only expands in Claude Code.
+
+**[Jane Street](https://github.com/janestreet)** — [janestreet/agent_skills](https://github.com/janestreet/agent_skills)
+[`socratic-tutor`](skills/socratic-tutor/) — a strict tutor for when I ask to be taught: diagnostic,
+a 0-5 skill map, one question at a time, spaced review, final assessment. MIT; the upstream
+`LICENSE` is retained in the skill directory.
+
 Vendored copies drift from upstream once adapted. Check the source repo for the canonical
 version and its license before redistributing any of these. [`last30days`](skills/last30days/)
 ships without its upstream `assets/` directory — 14 MB of demo media that `SKILL.md` never
