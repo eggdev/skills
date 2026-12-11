@@ -1,5 +1,16 @@
 # @eggdev/skills
 
+## 0.3.0
+
+### Minor Changes
+
+- 3203c9d: Add Converge for evidence-based cleanup across projects. Discover local architecture and verification commands while preserving consumer tracing and complete removal of obsolete paths.
+- a2c1441: Add the Founder pack (eleven skills that test a business before launch, from Jake Schincariol) and the Socratic tutor (from Jane Street), both MIT with upstream licenses kept.
+
+### Patch Changes
+
+- 65b57ca: Make `install.sh` safe to run on a machine that already has agent config. The script now checks for `node` and `npm` first. It keeps an existing real `~/.claude/CLAUDE.md` and finishes the other steps, then prints how to adopt `home/AGENTS.md`. It stops before it changes a hook file when `~/.claude/settings.json` or `~/.codex/hooks.json` holds invalid JSON, where it used to overwrite the file. It exits with an error when the rule-gate tests fail. The README now gives the exact clone and `./install.sh` commands.
+
 ## 0.2.0
 
 ### Minor Changes
