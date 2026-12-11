@@ -11,8 +11,10 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const repoRoot = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
-const ruleGateCmd = `node "${path.join(repoRoot, "hooks", "rule-gate.mjs")}"`;
-const sessionStartCmd = `node "${path.join(repoRoot, "hooks", "session-start.mjs")}"`;
+const nodeCmd =
+  'PATH="$HOME/.local/share/mise/shims:/opt/homebrew/bin:/usr/local/bin:$PATH" node';
+const ruleGateCmd = `${nodeCmd} "${path.join(repoRoot, "hooks", "rule-gate.mjs")}"`;
+const sessionStartCmd = `${nodeCmd} "${path.join(repoRoot, "hooks", "session-start.mjs")}"`;
 const home = os.homedir();
 
 function upsertClaudeCodex(hooks, event, matcher, scriptName, cmd) {

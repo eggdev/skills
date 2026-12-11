@@ -95,7 +95,13 @@ function getSshHosts() {
       current.hostName = hnMatch[1];
     }
   }
-  return hosts.map((h) => `${h.aliases.join(" / ")}${h.hostName ? ` -> ${h.hostName}` : ""}`);
+  return [...new Set(
+    hosts.map((h) => {
+      const first = h.aliases[0];
+      const names = h.aliases.join(" / ");
+      return h.hostName && h.hostName !== first ? `${names} -> ${h.hostName}` : names;
+    }),
+  )];
 }
 
 function getT3Peers() {
@@ -201,7 +207,7 @@ function getServices() {
     for (const line of raw.split(/\r?\n/)) {
       const cols = line.trim().split(/\s+/);
       const label = cols.at(-1) || "";
-      if (/agent-archive|simlock|t3/i.test(label)) {
+      if (/agent-archive|simlock|t3tools|t3code/i.test(label)) {
         matches.push(label);
       }
     }
