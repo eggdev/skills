@@ -381,16 +381,17 @@ export function runHook(input) {
   if (phase !== "PreToolUse" && phase !== "PostToolUse") {
     return isAntigravity ? {} : null;
   }
+  const noop = isAntigravity ? (phase === "PreToolUse" ? { decision: "allow" } : {}) : null;
   const toolName = isAntigravity ? input.toolCall?.name : input.tool_name;
   const toolInput = isAntigravity ? input.toolCall?.args : input.tool_input;
   const sessionId = isAntigravity ? input.conversationId : input.session_id;
 
   const targets = normalizeToolCall(toolName, toolInput);
-  if (targets.length === 0) return isAntigravity ? {} : null;
+  if (targets.length === 0) return noop;
   const rules = loadRules(defaultRuleDirs(input.cwd));
   let violations = evaluate(rules, phase, targets);
   if (phase === "PostToolUse") violations = filterAlreadyFired(violations, sessionId);
-  if (violations.length === 0) return isAntigravity ? {} : null;
+  if (violations.length === 0) return noop;
 
   logHits(violations, {
     harness: isAntigravity ? "antigravity" : "claude-codex",

@@ -168,18 +168,45 @@ test("process integration: PreToolUse deny JSON on stdout, exit 0", () => {
   assert.match(out.hookSpecificOutput.permissionDecisionReason, /no-internal-mocks/);
 });
 
-test("process integration: clean call produces no output", () => {
-  const input = JSON.stringify({
-    hook_event_name: "PreToolUse",
-    tool_name: "Bash",
-    tool_input: { command: "git status" },
+const cleanAntigravityCalls = [
+  ["run_command", { CommandLine: "git status" }],
+  ["edit_file", { Path: "src/a.ts", Edits: [{ Target: "x", Replacement: "y" }] }],
+  ["write_file", { Path: "src/a.ts", Content: "export const x = 1;" }],
+  ["read_file", { Path: "src/a.ts" }],
+];
+
+const cleanHookCases = [
+  ...cleanAntigravityCalls.map(([name, args]) => [
+    `Antigravity PreToolUse ${name}`,
+    { hookEventName: "PreToolUse", toolCall: { name, args } },
+    { decision: "allow" },
+  ]),
+  [
+    "Antigravity PostToolUse",
+    { hookEventName: "PostToolUse", toolCall: { name: "run_command", args: { CommandLine: "git status" } } },
+    {},
+  ],
+  [
+    "Claude/Codex PreToolUse",
+    { hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "git status" } },
+    null,
+  ],
+];
+
+for (const [name, input, expected] of cleanHookCases) {
+  test(`runHook: clean ${name}`, () => {
+    assert.deepEqual(runHook(input), expected);
   });
-  const stdout = execFileSync(process.execPath, [path.join(repoRoot, "hooks", "rule-gate.mjs")], {
-    input,
-    env: { ...process.env, RULE_GATE_RULES_DIR: rulesDir },
-  }).toString();
-  assert.equal(stdout, "");
-});
+
+  test(`process integration: clean ${name} exits 0 with expected stdout`, () => {
+    const stdout = execFileSync(process.execPath, [path.join(repoRoot, "hooks", "rule-gate.mjs")], {
+      input: JSON.stringify(input),
+      env: { ...process.env, RULE_GATE_RULES_DIR: rulesDir, RULE_GATE_DISABLE: "0" },
+      encoding: "utf8",
+    });
+    assert.equal(stdout, expected === null ? "" : JSON.stringify(expected));
+  });
+}
 
 test("process integration: garbage stdin fails open", () => {
   const stdout = execFileSync(process.execPath, [path.join(repoRoot, "hooks", "rule-gate.mjs")], {
