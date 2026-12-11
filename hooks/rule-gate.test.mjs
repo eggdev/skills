@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -13,7 +15,9 @@ import {
   loadRules,
   normalizeToolCall,
   evaluate,
+  runHook,
 } from "./rule-gate.mjs";
+import { runSessionStart } from "./session-start.mjs";
 
 const repoRoot = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const rulesDir = path.join(repoRoot, "rules");
@@ -183,4 +187,138 @@ test("process integration: garbage stdin fails open", () => {
     env: { ...process.env, RULE_GATE_RULES_DIR: rulesDir },
   }).toString();
   assert.equal(stdout, "");
+});
+
+test("no-internal-mocks: matches Bun mock.module on internal paths", () => {
+  const hit = normalizeToolCall("edit_file", {
+    Path: "src/foo.test.ts",
+    Replacement: 'mock.module("./service", () => ({}));',
+  });
+  assert.equal(evaluate(rules, "PreToolUse", hit)[0]?.rule.name, "no-internal-mocks");
+
+  const ext = normalizeToolCall("edit_file", {
+    Path: "src/foo.test.ts",
+    Replacement: 'mock.module("stripe", () => ({}));',
+  });
+  assert.equal(evaluate(rules, "PreToolUse", ext).length, 0);
+});
+
+test("no-lint-suppressions: matches oxlint-disable and biome-ignore", () => {
+  for (const snippet of [
+    "// oxlint-disable-next-line no-explicit-any",
+    "// biome-ignore lint/suspicious/noExplicitAny: x",
+  ]) {
+    const targets = normalizeToolCall("write_file", { Path: "src/a.ts", Content: snippet });
+    assert.equal(evaluate(rules, "PostToolUse", targets)[0]?.rule.name, "no-lint-suppressions");
+  }
+});
+
+test("antigravity: PreToolUse denies forbidden run_command, edit_file, and write_file with strict schema", () => {
+  const tmpLog = path.join(os.tmpdir(), `rule-gate-test-${process.pid}.jsonl`);
+  const prevLog = process.env.RULE_GATE_LOG_PATH;
+  const prevDir = process.env.RULE_GATE_RULES_DIR;
+  process.env.RULE_GATE_LOG_PATH = tmpLog;
+  process.env.RULE_GATE_RULES_DIR = rulesDir;
+  try {
+    const bashOut = runHook({
+      hookEventName: "PreToolUse",
+      conversationId: "conv-1",
+      toolCall: { id: "t1", name: "run_command", args: { CommandLine: "git commit --no-verify" } },
+    });
+    assert.deepEqual(Object.keys(bashOut).sort(), ["decision", "reason"]);
+    assert.equal(bashOut.decision, "deny");
+    assert.match(bashOut.reason, /no-git-bypass/);
+
+    const editOut = runHook({
+      hookEventName: "PreToolUse",
+      conversationId: "conv-1",
+      toolCall: {
+        id: "t2",
+        name: "edit_file",
+        args: {
+          Path: "src/a.test.ts",
+          Edits: [{ Target: "x", Replacement: "expect(true).toBe(true)" }],
+        },
+      },
+    });
+    assert.equal(editOut.decision, "deny");
+    assert.match(editOut.reason, /no-test-tautologies/);
+
+    const writeOut = runHook({
+      hookEventName: "PreToolUse",
+      conversationId: "conv-1",
+      toolCall: {
+        id: "t3",
+        name: "write_file",
+        args: { Path: "src/b.test.ts", Content: 'mock.module("../db", () => ({}))' },
+      },
+    });
+    assert.equal(writeOut.decision, "deny");
+    assert.match(writeOut.reason, /no-internal-mocks/);
+
+    const logged = fs.readFileSync(tmpLog, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    assert.equal(logged.length, 3);
+    assert.equal(logged[0].harness, "antigravity");
+  } finally {
+    fs.rmSync(tmpLog, { force: true });
+    if (prevLog === undefined) delete process.env.RULE_GATE_LOG_PATH;
+    else process.env.RULE_GATE_LOG_PATH = prevLog;
+    if (prevDir === undefined) delete process.env.RULE_GATE_RULES_DIR;
+    else process.env.RULE_GATE_RULES_DIR = prevDir;
+  }
+});
+
+test("antigravity: PostToolUse returns {} without clobbering output and logs telemetry", () => {
+  const tmpLog = path.join(os.tmpdir(), `rule-gate-post-${process.pid}.jsonl`);
+  const prevLog = process.env.RULE_GATE_LOG_PATH;
+  const prevDir = process.env.RULE_GATE_RULES_DIR;
+  process.env.RULE_GATE_LOG_PATH = tmpLog;
+  process.env.RULE_GATE_RULES_DIR = rulesDir;
+  try {
+    const out = runHook({
+      hookEventName: "PostToolUse",
+      conversationId: `conv-post-${process.pid}`,
+      toolCall: {
+        id: "t4",
+        name: "edit_file",
+        args: { Path: "src/a.ts", Replacement: "// oxlint-disable-next-line" },
+      },
+    });
+    assert.deepEqual(out, {});
+    assert.ok(fs.existsSync(tmpLog));
+    const entry = JSON.parse(fs.readFileSync(tmpLog, "utf8").trim());
+    assert.equal(entry.rule, "no-lint-suppressions");
+    assert.equal(entry.phase, "PostToolUse");
+  } finally {
+    fs.rmSync(tmpLog, { force: true });
+    if (prevLog === undefined) delete process.env.RULE_GATE_LOG_PATH;
+    else process.env.RULE_GATE_LOG_PATH = prevLog;
+    if (prevDir === undefined) delete process.env.RULE_GATE_RULES_DIR;
+    else process.env.RULE_GATE_RULES_DIR = prevDir;
+  }
+});
+
+test("session-start: emits strict Antigravity and Claude Code JSON shapes", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "session-start-test-"));
+  try {
+    fs.writeFileSync(path.join(tmp, "manifest.md"), "# Agent Capability Manifest\n- Host: test\n");
+    fs.writeFileSync(path.join(tmp, "box.md"), "# Secrets on this box\n- Use op-sa\n");
+
+    const agyOut = runSessionStart(
+      { hookEventName: "SessionStart", conversationId: "c1" },
+      { capDir: tmp, skipRefresh: true },
+    );
+    assert.ok(Array.isArray(agyOut.injectSteps));
+    assert.match(agyOut.injectSteps[0].systemMessage.systemMessage, /Agent Capability Manifest/);
+    assert.match(agyOut.injectSteps[0].systemMessage.systemMessage, /Secrets on this box/);
+
+    const claudeOut = runSessionStart(
+      { hook_event_name: "SessionStart", session_id: "s1" },
+      { capDir: tmp, skipRefresh: true },
+    );
+    assert.equal(claudeOut.hookSpecificOutput.hookEventName, "SessionStart");
+    assert.match(claudeOut.hookSpecificOutput.additionalContext, /Agent Capability Manifest/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });

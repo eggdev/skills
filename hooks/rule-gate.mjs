@@ -206,9 +206,25 @@ export function defaultRuleDirs(cwd) {
 
 // ---------- tool-call normalization ----------
 
-const EDIT_TOOLS = new Set(["Edit", "MultiEdit", "NotebookEdit", "edit", "str_replace"]);
-const WRITE_TOOLS = new Set(["Write", "write", "create_file", "write_file"]);
-const BASH_TOOLS = new Set(["Bash", "shell", "local_shell", "shell_command", "exec_command"]);
+const EDIT_TOOLS = new Set([
+  "Edit",
+  "MultiEdit",
+  "NotebookEdit",
+  "edit",
+  "str_replace",
+  "edit_file",
+  "replace_file_content",
+  "multi_replace_file_content",
+]);
+const WRITE_TOOLS = new Set(["Write", "write", "create_file", "write_file", "write_to_file"]);
+const BASH_TOOLS = new Set([
+  "Bash",
+  "shell",
+  "local_shell",
+  "shell_command",
+  "exec_command",
+  "run_command",
+]);
 
 function parseApplyPatch(patch) {
   const targets = [];
@@ -234,17 +250,34 @@ export function normalizeToolCall(toolName, toolInput) {
   const ti = toolInput ?? {};
   if (toolName === "apply_patch") return parseApplyPatch(ti.input ?? ti.patch ?? ti);
   if (BASH_TOOLS.has(toolName)) {
-    const cmd = Array.isArray(ti.command) ? ti.command.join(" ") : (ti.command ?? "");
+    const rawCmd = ti.CommandLine ?? ti.command;
+    const cmd = Array.isArray(rawCmd) ? rawCmd.join(" ") : (rawCmd ?? "");
     return cmd ? [{ kind: "bash", filePath: undefined, text: String(cmd) }] : [];
   }
   if (WRITE_TOOLS.has(toolName)) {
-    return [{ kind: "write", filePath: ti.file_path ?? ti.path, text: String(ti.content ?? "") }];
+    const filePath = ti.Path ?? ti.TargetFile ?? ti.file_path ?? ti.path;
+    const text = String(ti.Content ?? ti.CodeContent ?? ti.content ?? "");
+    return [{ kind: "write", filePath, text }];
   }
   if (EDIT_TOOLS.has(toolName)) {
-    const filePath = ti.file_path ?? ti.notebook_path ?? ti.path;
-    const text = Array.isArray(ti.edits)
-      ? ti.edits.map((e) => e.new_string ?? "").join("\n")
-      : String(ti.new_string ?? ti.new_source ?? ti.new_str ?? "");
+    const filePath = ti.Path ?? ti.TargetFile ?? ti.file_path ?? ti.notebook_path ?? ti.path;
+    let text = "";
+    if (Array.isArray(ti.Edits)) {
+      text = ti.Edits.map((e) => e?.Replacement ?? e?.new_string ?? "").join("\n");
+    } else if (Array.isArray(ti.ReplacementChunks)) {
+      text = ti.ReplacementChunks.map((e) => e?.ReplacementContent ?? "").join("\n");
+    } else if (Array.isArray(ti.edits)) {
+      text = ti.edits.map((e) => e?.new_string ?? e?.Replacement ?? "").join("\n");
+    } else {
+      text = String(
+        ti.Replacement ??
+          ti.ReplacementContent ??
+          ti.new_string ??
+          ti.new_source ??
+          ti.new_str ??
+          "",
+      );
+    }
     return [{ kind: "edit", filePath, text }];
   }
   return [];
@@ -313,15 +346,69 @@ function formatReason(violations, phase) {
 
 // ---------- entrypoints ----------
 
+function defaultLogPath() {
+  return (
+    process.env.RULE_GATE_LOG_PATH ||
+    path.join(os.homedir(), ".local", "state", "rule-gate", "hits.jsonl")
+  );
+}
+
+function logHits(violations, { harness, phase }) {
+  if (violations.length === 0) return;
+  const logFile = defaultLogPath();
+  try {
+    fs.mkdirSync(path.dirname(logFile), { recursive: true });
+    const ts = new Date().toISOString();
+    const lines = violations.map(({ rule, target }) =>
+      JSON.stringify({
+        ts,
+        harness,
+        phase,
+        tier: rule.tier,
+        rule: rule.name,
+        filePath: target.filePath ?? null,
+      }),
+    );
+    fs.appendFileSync(logFile, lines.join("\n") + "\n");
+  } catch {
+    /* fail open */
+  }
+}
+
 export function runHook(input) {
-  const phase = input.hook_event_name;
-  if (phase !== "PreToolUse" && phase !== "PostToolUse") return null;
-  const targets = normalizeToolCall(input.tool_name, input.tool_input);
-  if (targets.length === 0) return null;
+  const isAntigravity = typeof input?.hookEventName === "string";
+  const phase = isAntigravity ? input.hookEventName : input?.hook_event_name;
+  if (phase !== "PreToolUse" && phase !== "PostToolUse") {
+    return isAntigravity ? {} : null;
+  }
+  const toolName = isAntigravity ? input.toolCall?.name : input.tool_name;
+  const toolInput = isAntigravity ? input.toolCall?.args : input.tool_input;
+  const sessionId = isAntigravity ? input.conversationId : input.session_id;
+
+  const targets = normalizeToolCall(toolName, toolInput);
+  if (targets.length === 0) return isAntigravity ? {} : null;
   const rules = loadRules(defaultRuleDirs(input.cwd));
   let violations = evaluate(rules, phase, targets);
-  if (phase === "PostToolUse") violations = filterAlreadyFired(violations, input.session_id);
-  if (violations.length === 0) return null;
+  if (phase === "PostToolUse") violations = filterAlreadyFired(violations, sessionId);
+  if (violations.length === 0) return isAntigravity ? {} : null;
+
+  logHits(violations, {
+    harness: isAntigravity ? "antigravity" : "claude-codex",
+    phase,
+  });
+
+  if (isAntigravity) {
+    if (phase === "PreToolUse") {
+      return {
+        decision: "deny",
+        reason: formatReason(violations, phase),
+      };
+    }
+    // Antigravity PostToolUse only supports `overwriteResult` (which wipes tool output).
+    // Telemetry is recorded above; return `{}` to preserve tool output untouched.
+    return {};
+  }
+
   const reason = formatReason(violations, phase);
   if (phase === "PreToolUse") {
     return {

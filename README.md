@@ -80,8 +80,42 @@ session but is not mechanically enforced.
 
 ## Installing
 
-Run [`install.sh`](install.sh) to deploy everything global: the `~/.agents/rules` symlink,
-the `~/.claude/CLAUDE.md` symlink, and the rule-gate hook wiring for Claude Code and Codex.
+You need `git`, `bash`, and Node.js with `npm`. The script makes symbolic links, so use
+macOS, Linux, or WSL.
+
+```bash
+git clone https://github.com/eggdev/skills.git
+cd skills
+./install.sh
+```
+
+Type the `./` in front of the name. A bare `install.sh` makes the shell search your PATH, and
+that search never finds the script in this repo. A version manager can also own a shim with the
+same name. mise does when `git-lfs` is installed, and it then prints
+`mise ERROR No version is set for shim: install.sh`.
+
+[`install.sh`](install.sh) deploys everything global:
+
+| Destination | Content |
+|---|---|
+| `~/.agents/rules` | Symlink to [`rules/`](rules/) |
+| `~/.agents/rubrics` | Symlink to [`rubrics/`](rubrics/) |
+| `~/.claude/CLAUDE.md` | Symlink to [`home/AGENTS.md`](home/AGENTS.md) |
+| `~/.claude/settings.json` | Rule-gate hooks for Claude Code |
+| `~/.codex/hooks.json` | Rule-gate hooks for Codex CLI |
+| npm's global bin directory | The `equip` command |
+
+You can run the script again at any time, for example after you move the clone. It replaces
+its own symlinks and hook entries and keeps all other settings.
+
+The script never replaces a real file or directory. If `~/.claude/CLAUDE.md` is your own
+file, the script leaves it alone, finishes the other steps, and tells you the two options:
+move your file aside and run the script again, or keep your file and add the line
+`@/path/to/skills/home/AGENTS.md` to it. If a settings file holds invalid JSON, the script
+stops before it changes a hook file.
+
+Restart open agent sessions after the install so they load the hooks. In Codex, run `/hooks`
+once to trust them.
 
 For skills, run the interactive installer from any directory:
 
@@ -92,10 +126,13 @@ equip
 Both `install.sh` and a plain `npm install` in this repo put `equip` on your
 PATH: the `prepare` script symlinks it into npm's global bin directory. Pick the
 skills you want, then pick a scope. Both scopes use one layout, the same one
-`npx skills` uses: the skill lives in `.agents/skills`, and `.claude/skills`
-points at it with a relative symlink. Globally the skill is itself a symlink
-to this repo, so `git pull` updates it in place. In a project it is a real
-copy, so collaborators get everything from that repo.
+`npx skills` uses: the skill lives in `.agents/skills`, and harness skill
+directories point at it with relative symlinks. Globally `~/.claude/skills`,
+`~/.codex/skills`, and `~/.gemini/config/skills` (Antigravity) all link through
+to `~/.agents/skills`, and the skill itself is a symlink to this repo so
+`git pull` updates it in place. In a project it is a real copy with
+`.claude/skills` symlinking to it, so collaborators get everything from that
+repo.
 
 Releases are cut as git tags by [`.github/workflows/release.yaml`](.github/workflows/release.yaml)
 via changesets — the package is `private`, so nothing publishes to npm; pin to a tag if you want

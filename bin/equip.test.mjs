@@ -1,0 +1,134 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+import { installAllGlobal, installSkill, secondaryTargets } from "./equip.mjs";
+
+function makeTempSkill(root, name = "demo-skill") {
+  const dir = path.join(root, "repo", "skills", name);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "SKILL.md"), `---\nname: ${name}\ndescription: demo\n---\n`);
+  return { name, dir, description: "demo" };
+}
+
+test("global install links ~/.agents, ~/.claude, ~/.codex, and ~/.gemini/config/skills and is idempotent", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "equip-test-"));
+  try {
+    const home = path.join(tmp, "home");
+    const skill = makeTempSkill(tmp);
+    const scope = { kind: "link", dir: path.join(home, ".agents", "skills") };
+
+    const first = installSkill(skill, scope, { home });
+    assert.equal(first.status, "linked");
+    assert.deepEqual(first.blocked, []);
+    assert.deepEqual(first.linked, [".claude", ".codex", "antigravity"]);
+
+    const agentsLink = path.join(home, ".agents", "skills", skill.name);
+    const claudeLink = path.join(home, ".claude", "skills", skill.name);
+    const codexLink = path.join(home, ".codex", "skills", skill.name);
+    const agyLink = path.join(home, ".gemini", "config", "skills", skill.name);
+
+    assert.equal(fs.readlinkSync(agentsLink), skill.dir);
+    assert.equal(fs.readlinkSync(claudeLink), `../../.agents/skills/${skill.name}`);
+    assert.equal(fs.readlinkSync(codexLink), `../../.agents/skills/${skill.name}`);
+    assert.equal(fs.readlinkSync(agyLink), `../../../.agents/skills/${skill.name}`);
+
+    for (const dir of [agentsLink, claudeLink, codexLink, agyLink]) {
+      assert.ok(fs.existsSync(path.join(dir, "SKILL.md")), `${dir} resolves to SKILL.md`);
+    }
+
+    const second = installSkill(skill, scope, { home });
+    assert.equal(second.status, "unchanged");
+    assert.deepEqual(second.blocked, []);
+    assert.deepEqual(second.linked, [".claude", ".codex", "antigravity"]);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("blocked non-symlink in one secondary target is reported without skipping other targets", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "equip-test-"));
+  try {
+    const home = path.join(tmp, "home");
+    const skill = makeTempSkill(tmp);
+    const scope = { kind: "link", dir: path.join(home, ".agents", "skills") };
+
+    const codexDir = path.join(home, ".codex", "skills", skill.name);
+    fs.mkdirSync(codexDir, { recursive: true });
+    fs.writeFileSync(path.join(codexDir, "keep.txt"), "user data");
+
+    const res = installSkill(skill, scope, { home });
+    assert.equal(res.status, "linked");
+    assert.deepEqual(res.linked, [".claude", "antigravity"]);
+    assert.deepEqual(res.blocked, [`~/.codex/skills/${skill.name}`]);
+
+    assert.ok(!fs.lstatSync(codexDir).isSymbolicLink());
+    assert.equal(fs.readFileSync(path.join(codexDir, "keep.txt"), "utf8"), "user data");
+
+    const claudeLink = path.join(home, ".claude", "skills", skill.name);
+    const agyLink = path.join(home, ".gemini", "config", "skills", skill.name);
+    assert.equal(fs.readlinkSync(claudeLink), `../../.agents/skills/${skill.name}`);
+    assert.equal(fs.readlinkSync(agyLink), `../../../.agents/skills/${skill.name}`);
+    assert.ok(fs.existsSync(path.join(claudeLink, "SKILL.md")));
+    assert.ok(fs.existsSync(path.join(agyLink, "SKILL.md")));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("project install copies into <proot>/.agents/skills and links only <proot>/.claude/skills", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "equip-test-"));
+  try {
+    const home = path.join(tmp, "home");
+    const proot = path.join(tmp, "project");
+    const skill = makeTempSkill(tmp);
+    const scope = { kind: "copy", dir: path.join(proot, ".agents", "skills") };
+
+    assert.deepEqual(secondaryTargets("copy", { home, proot }), [
+      { label: ".claude", dir: path.join(proot, ".claude", "skills") },
+    ]);
+
+    const res = installSkill(skill, scope, { home, proot });
+    assert.equal(res.status, "copied");
+    assert.deepEqual(res.linked, [".claude"]);
+    assert.deepEqual(res.blocked, []);
+
+    const copied = path.join(proot, ".agents", "skills", skill.name);
+    const claudeLink = path.join(proot, ".claude", "skills", skill.name);
+    assert.ok(!fs.lstatSync(copied).isSymbolicLink());
+    assert.ok(fs.existsSync(path.join(copied, "SKILL.md")));
+    assert.equal(fs.readlinkSync(claudeLink), `../../.agents/skills/${skill.name}`);
+    assert.ok(fs.existsSync(path.join(claudeLink, "SKILL.md")));
+
+    assert.ok(!fs.existsSync(path.join(proot, ".codex")));
+    assert.ok(!fs.existsSync(path.join(proot, ".gemini")));
+    assert.ok(!fs.existsSync(home));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("installAllGlobal installs every discovered skill across all global harness targets", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "equip-all-"));
+  try {
+    const home = path.join(tmp, "home");
+    const customSkillsDir = path.join(tmp, "repo", "skills");
+    for (const name of ["alpha-skill", "beta-skill"]) {
+      const dir = path.join(customSkillsDir, name);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, "SKILL.md"), `---\nname: ${name}\ndescription: test\n---\n`);
+    }
+    const results = installAllGlobal({ home, skillsDir: customSkillsDir });
+    assert.equal(results.length, 2);
+    for (const name of ["alpha-skill", "beta-skill"]) {
+      assert.ok(fs.existsSync(path.join(home, ".agents", "skills", name, "SKILL.md")));
+      assert.ok(fs.existsSync(path.join(home, ".claude", "skills", name, "SKILL.md")));
+      assert.ok(fs.existsSync(path.join(home, ".codex", "skills", name, "SKILL.md")));
+      assert.ok(fs.existsSync(path.join(home, ".gemini", "config", "skills", name, "SKILL.md")));
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

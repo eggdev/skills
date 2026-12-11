@@ -1,6 +1,6 @@
 ---
 description: "Never mock in-project modules in tests. Tests import the real adjacent code. Mock only at true system boundaries: external APIs, time, randomness."
-condition: "\\b(jest|vi)\\.(unstable_)?(do)?[mM]ock(Module)?\\s*\\(\\s*['\"](\\.{1,2}/|~/|@/|#|src/)"
+condition: "(?:\\b(?:jest|vi)\\.(?:unstable_)?(?:do)?[mM]ock(?:Module)?|\\bmock\\.module)\\s*\\(\\s*['\"](\\.{1,2}/|~/|@/|#|src/)"
 scope: "tool:edit(*.test.*), tool:write(*.test.*), tool:edit(*.spec.*), tool:write(*.spec.*), tool:edit(test_*.py), tool:write(test_*.py), tool:edit(*_test.*), tool:write(*_test.*)"
 tier: block
 interruptMode: always

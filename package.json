@@ -16,7 +16,7 @@
     "changeset": "changeset",
     "version": "changeset version",
     "release": "gh pr merge changeset-release/main --squash --delete-branch && git pull --ff-only",
-    "test": "node --test hooks/rule-gate.test.mjs"
+    "test": "node --test hooks/rule-gate.test.mjs bin/equip.test.mjs"
   },
   "devDependencies": {
     "@changesets/changelog-github": "^1.0.1",
