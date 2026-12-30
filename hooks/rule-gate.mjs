@@ -225,6 +225,13 @@ const BASH_TOOLS = new Set([
   "exec_command",
   "run_command",
 ]);
+const PROJECT_TOOLS = new Set([
+  "t3_project_create",
+  "t3_project_clone",
+  "mcp__t3-code__t3_project_create",
+  "mcp__t3-code__t3_project_clone",
+]);
+const T3_TOOL_CALL_NAMES = new Set(["mcp_t3-code_tool_call", "mcp__t3-code__tool_call"]);
 
 function parseApplyPatch(patch) {
   const targets = [];
@@ -245,10 +252,41 @@ function parseApplyPatch(patch) {
   return targets.map((t) => ({ kind: t.kind, filePath: t.filePath, text: t.lines.join("\n") }));
 }
 
-// Returns [{kind: edit|write|bash, filePath, text}] for the payloads a rule can match.
+// Returns [{kind: edit|write|bash|project, filePath, text}] for the payloads a rule can match.
 export function normalizeToolCall(toolName, toolInput) {
   const ti = toolInput ?? {};
   if (toolName === "apply_patch") return parseApplyPatch(ti.input ?? ti.patch ?? ti);
+  if (T3_TOOL_CALL_NAMES.has(toolName) && PROJECT_TOOLS.has(ti.name)) {
+    const args = ti.arguments ?? {};
+    const filePath = args.workspaceRoot ?? args.destinationPath;
+    return [
+      {
+        kind: "project",
+        filePath,
+        text: JSON.stringify({
+          tool: ti.name,
+          title: args.title,
+          workspaceRoot: args.workspaceRoot,
+          destinationPath: args.destinationPath,
+        }),
+      },
+    ];
+  }
+  if (PROJECT_TOOLS.has(toolName)) {
+    const filePath = ti.workspaceRoot ?? ti.destinationPath;
+    return [
+      {
+        kind: "project",
+        filePath,
+        text: JSON.stringify({
+          tool: toolName,
+          title: ti.title,
+          workspaceRoot: ti.workspaceRoot,
+          destinationPath: ti.destinationPath,
+        }),
+      },
+    ];
+  }
   if (BASH_TOOLS.has(toolName)) {
     const rawCmd = ti.CommandLine ?? ti.command;
     const cmd = Array.isArray(rawCmd) ? rawCmd.join(" ") : (rawCmd ?? "");
