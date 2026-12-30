@@ -212,16 +212,30 @@ async () => {
     const n = parseFloat(tok);
     return Number.isFinite(n) ? n : null;
   };
-  const establishesContainingBlock = (style, forPos) => {
+  const establishesContainingBlock = (style, forPos, cur, pendingEl) => {
     if (forPos !== 'absolute' && forPos !== 'fixed') return true;
-    if (forPos === 'absolute' && style.position !== 'static') return true;
+    if (
+      forPos === 'absolute' &&
+      (style.position !== 'static' ||
+        (pendingEl instanceof HTMLElement &&
+          pendingEl.offsetParent === cur &&
+          cur !== document.body))
+    ) {
+      return true;
+    }
     return (
       (style.transform && style.transform !== 'none') ||
+      (style.translate && style.translate !== 'none') ||
+      (style.rotate && style.rotate !== 'none') ||
+      (style.scale && style.scale !== 'none') ||
+      (style.offsetPath && style.offsetPath !== 'none') ||
       (style.perspective && style.perspective !== 'none') ||
       (style.filter && style.filter !== 'none') ||
       (style.backdropFilter && style.backdropFilter !== 'none') ||
+      (style.containerType && style.containerType !== 'normal') ||
+      style.contentVisibility === 'auto' ||
       /\b(paint|layout|strict|content)\b/.test(style.contain || '') ||
-      /\b(transform|perspective|filter)\b/.test(style.willChange || '')
+      /\b(transform|translate|rotate|scale|offset-path|perspective|filter|backdrop-filter|contain)\b/.test(style.willChange || '')
     );
   };
   const clipRectToAncestors = (rect, startEl) => {
@@ -230,10 +244,11 @@ async () => {
     let right = rect.right;
     let bottom = rect.bottom;
     let pendingPos = 'static';
+    let pendingEl = null;
     for (let cur = startEl; cur && cur !== document.body && cur !== document.documentElement; cur = cur.parentElement) {
       const style = window.getComputedStyle(cur);
       const cr = cur.getBoundingClientRect();
-      const isCB = establishesContainingBlock(style, pendingPos);
+      const isCB = establishesContainingBlock(style, pendingPos, cur, pendingEl);
       if (isCB) {
         if (style.overflowX !== 'visible') {
           left = Math.max(left, cr.left);
@@ -244,6 +259,7 @@ async () => {
           bottom = Math.min(bottom, cr.bottom);
         }
         pendingPos = style.position;
+        pendingEl = cur;
       }
       if (style.clip && style.clip !== 'auto' && (style.position === 'absolute' || style.position === 'fixed')) {
         const m = style.clip.match(/^rect\(([^)]+)\)$/);
@@ -590,8 +606,13 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
      let arming = false;
      let done = false;
      let observing = false;
+     let preMutated = false;
+     let lastPreValue = false;
+     let preSeq = 0;
+     let mutatedSinceArm = false;
      let rafId = 0;
      let microScheduled = false;
+     let preObs = null;
      let obs = null;
      const stopAt = performance.now() + 6000;
      const armEvents = ['pointerdown', 'mousedown', 'keydown', 'click'];
@@ -606,6 +627,7 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
          cancelAnimationFrame(rafId);
          rafId = 0;
        }
+       if (preObs) preObs.disconnect();
        if (obs) obs.disconnect();
        for (const evt of armEvents) window.removeEventListener(evt, armOnDispatch, true);
        for (const evt of postEvents) window.removeEventListener(evt, scheduleMicroCheck, false);
@@ -659,6 +681,10 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
        } catch {}
        scheduleRaf();
      };
+     function onPostMutation() {
+       if (arming || armed) mutatedSinceArm = true;
+       scheduleMicroCheck();
+     }
      function scheduleMicroCheck() {
        if (done || !armed || microScheduled) return;
        microScheduled = true;
@@ -673,24 +699,78 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
        ensureObserving();
        evaluateNow();
      }
+     function samplePreMutation() {
+       if (done || armed || arming) return;
+       preMutated = true;
+       const seq = ++preSeq;
+       try {
+         const r = predicate(arg);
+         if (r && typeof r.then === 'function') {
+           r.then((val) => {
+             if (!armed && !arming && seq === preSeq) lastPreValue = Boolean(val);
+           }, () => {});
+         } else {
+           lastPreValue = Boolean(r);
+         }
+       } catch {}
+     }
      function armFromTrigger(skipPreCheck) {
        if (done || armed || arming) return;
+       const pendingPreRecords = preObs ? preObs.takeRecords() : [];
+       if (pendingPreRecords.length > 0) preMutated = true;
+       if (preObs) {
+         preObs.disconnect();
+         preObs = null;
+       }
        arming = true;
+       mutatedSinceArm = false;
+       const preHtml = preMutated && document.documentElement ? document.documentElement.outerHTML : '';
+       ensureObserving();
+       if (obs) obs.takeRecords();
        for (const evt of armEvents) window.removeEventListener(evt, armOnDispatch, true);
        window.removeEventListener('message', onArmMessage, true);
        notify('start');
        if (!skipPreCheck) {
+         if (lastPreValue) {
+           finish('already_true');
+           return;
+         }
          try {
            const pre = predicate(arg);
            if (pre && typeof pre.then === 'function') {
+             if (!preMutated) {
+               pre.catch(() => {});
+               activateArmed();
+               return;
+             }
              pre.then(
                (wasTrue) => {
                  if (done) return;
-                 if (wasTrue) {
+                 if (!wasTrue) {
+                   activateArmed();
+                   return;
+                 }
+                 const curHtml = document.documentElement ? document.documentElement.outerHTML : '';
+                 const hadPostMut = (mutatedSinceArm || (obs && obs.takeRecords().length > 0)) && curHtml !== preHtml;
+                 if (!hadPostMut) {
                    finish('already_true');
                    return;
                  }
-                 activateArmed();
+                 Promise.resolve()
+                   .then(() => predicate(arg))
+                   .then(
+                     (stillTrue) => {
+                       if (done) return;
+                       if (!stillTrue) {
+                         finish('already_true');
+                         return;
+                       }
+                       activateArmed();
+                     },
+                     () => {
+                       if (!done) activateArmed();
+                     },
+                   );
                },
                () => {
                  if (!done) activateArmed();
@@ -713,12 +793,21 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
        armFromTrigger(false);
      }
      window[armFnName] = armFromTrigger;
-     obs = new MutationObserver(scheduleMicroCheck);
+     obs = new MutationObserver(onPostMutation);
      for (const evt of postEvents) window.addEventListener(evt, scheduleMicroCheck, false);
      if (armed) {
        ensureObserving();
        evaluateNow();
      } else {
+       preObs = new MutationObserver(samplePreMutation);
+       if (document.documentElement) {
+         preObs.observe(document.documentElement, {
+           childList: true,
+           subtree: true,
+           attributes: true,
+           characterData: true,
+         });
+       }
        window.addEventListener('message', onArmMessage, true);
        for (const evt of armEvents) window.addEventListener(evt, armOnDispatch, true);
      }`,
