@@ -212,18 +212,20 @@ async () => {
     const n = parseFloat(tok);
     return Number.isFinite(n) ? n : null;
   };
-  const clipRectToAncestors = (rect, startEl, stopEl) => {
+  const clipRectToAncestors = (rect, startEl) => {
     let left = rect.left;
     let top = rect.top;
     let right = rect.right;
     let bottom = rect.bottom;
-    for (let cur = startEl; cur && cur !== stopEl.parentElement; cur = cur.parentElement) {
+    for (let cur = startEl; cur && cur !== document.body && cur !== document.documentElement; cur = cur.parentElement) {
       const style = window.getComputedStyle(cur);
       const cr = cur.getBoundingClientRect();
-      if (style.overflowX !== 'visible' || style.overflowY !== 'visible') {
+      if (style.overflowX !== 'visible') {
         left = Math.max(left, cr.left);
-        top = Math.max(top, cr.top);
         right = Math.min(right, cr.right);
+      }
+      if (style.overflowY !== 'visible') {
+        top = Math.max(top, cr.top);
         bottom = Math.min(bottom, cr.bottom);
       }
       if (style.clip && style.clip !== 'auto' && (style.position === 'absolute' || style.position === 'fixed')) {
@@ -344,14 +346,14 @@ async () => {
       (parseRgba(labelStyle.backgroundColor)[3] > 0.05 ||
         parseFloat(labelStyle.borderTopWidth) > 0 ||
         parseFloat(labelStyle.borderBottomWidth) > 0);
-    if (hasBoxChrome) return labelEl.getBoundingClientRect();
+    if (hasBoxChrome) return clipRectToAncestors(labelEl.getBoundingClientRect(), labelEl);
     let left = Infinity;
     let top = Infinity;
     let right = -Infinity;
     let bottom = -Infinity;
     const includeRect = (r, ownerEl) => {
       if (!(r.width > 0 && r.height > 0)) return;
-      const clipped = clipRectToAncestors(r, ownerEl, labelEl);
+      const clipped = clipRectToAncestors(r, ownerEl);
       if (!clipped) return;
       if (clipped.left < left) left = clipped.left;
       if (clipped.top < top) top = clipped.top;
@@ -383,7 +385,7 @@ async () => {
       }
       node = walker.nextNode();
     }
-    if (!Number.isFinite(left)) return !labelEl.contains(controlEl) ? labelEl.getBoundingClientRect() : null;
+    if (!Number.isFinite(left)) return null;
     return { left, top, right, bottom, width: right - left, height: bottom - top };
   };
   const labelPairs = [];
@@ -559,14 +561,17 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
   }
   const { bindingName, listeners } = await page[bindingKey];
   const token = `${Date.now()}_${Math.random().toString(36).slice(2)}`;
+  const armFnName = `__emilDohertyArm_${token}`;
   const installWatcher = new Function(
     'payload',
     `const predicate = (${String(feedbackPredicate)});
-     const { arg, token, bindingName, armedInitially } = payload;
+     const { arg, token, bindingName, armFnName, armedInitially } = payload;
      const guardKey = '__emilDoherty_' + token;
      if (window[guardKey]) return;
      window[guardKey] = true;
      let armed = Boolean(armedInitially);
+     let arming = false;
+     let targetHandled = false;
      let done = false;
      let observing = false;
      let rafId = 0;
@@ -575,15 +580,20 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
      const stopAt = performance.now() + 6000;
      const armEvents = ['pointerdown', 'mousedown', 'keydown', 'click'];
      const postEvents = ['click', 'submit', 'input', 'change'];
+     const markTargetHandled = () => { targetHandled = true; };
      const cleanup = () => {
        if (rafId !== 0) {
          cancelAnimationFrame(rafId);
          rafId = 0;
        }
        if (obs) obs.disconnect();
-       for (const evt of armEvents) window.removeEventListener(evt, armOnDispatch, true);
+       for (const evt of armEvents) {
+         window.removeEventListener(evt, armOnDispatch, true);
+         window.removeEventListener(evt, markTargetHandled, false);
+       }
        for (const evt of postEvents) window.removeEventListener(evt, scheduleMicroCheck, false);
        delete window[guardKey];
+       delete window[armFnName];
      };
      const notify = (event) => {
        if (typeof window[bindingName] === 'function') window[bindingName](token, event);
@@ -639,30 +649,92 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
          evaluateNow();
        });
      }
-     function armOnDispatch(e) {
-       if (done || armed || (e && e.isTrusted === false)) return;
-       try {
-         const pre = predicate(arg);
-         if (pre && typeof pre.then !== 'function') {
-           finish('already_true');
-           return;
-         }
-       } catch {}
+     function activateArmed() {
+       if (done || armed) return;
        armed = true;
+       ensureObserving();
+       evaluateNow();
+     }
+     function armFromTrigger(skipPreCheck) {
+       if (done || armed || arming) return;
+       arming = true;
        for (const evt of armEvents) window.removeEventListener(evt, armOnDispatch, true);
        notify('start');
+       if (!skipPreCheck) {
+         try {
+           const pre = predicate(arg);
+           if (pre && typeof pre.then === 'function') {
+             pre.then(
+               (wasTrue) => {
+                 if (done) return;
+                 if (wasTrue && !targetHandled) {
+                   finish('already_true');
+                   return;
+                 }
+                 activateArmed();
+               },
+               () => {
+                 if (!done) activateArmed();
+               },
+             );
+             return;
+           }
+           if (pre) {
+             finish('already_true');
+             return;
+           }
+         } catch {}
+       }
+       armed = true;
        ensureObserving();
        scheduleRaf();
      }
+     function armOnDispatch(e) {
+       if (e && e.isTrusted === false) return;
+       armFromTrigger(false);
+     }
+     window[armFnName] = armFromTrigger;
      obs = new MutationObserver(scheduleMicroCheck);
      for (const evt of postEvents) window.addEventListener(evt, scheduleMicroCheck, false);
      if (armed) {
        ensureObserving();
        evaluateNow();
      } else {
-       for (const evt of armEvents) window.addEventListener(evt, armOnDispatch, true);
+       for (const evt of armEvents) {
+         window.addEventListener(evt, armOnDispatch, true);
+         window.addEventListener(evt, markTargetHandled, false);
+       }
      }`,
   );
+
+  const installChildFrameArmer = ({ token: tk, bindingName: bName, armFnName: aFn }) => {
+    const guardKey = `__emilDohertyChild_${tk}`;
+    if (window[guardKey]) return;
+    window[guardKey] = true;
+    const armEvents = ['pointerdown', 'mousedown', 'keydown', 'click'];
+    let timer = 0;
+    const cleanup = () => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = 0;
+      }
+      for (const evt of armEvents) window.removeEventListener(evt, onDispatch, true);
+      delete window[guardKey];
+    };
+    const onDispatch = (e) => {
+      if (e && e.isTrusted === false) return;
+      cleanup();
+      try {
+        if (window.top && typeof window.top[aFn] === 'function') {
+          window.top[aFn](false);
+          return;
+        }
+      } catch {}
+      if (typeof window[bName] === 'function') window[bName](tk, 'frame_start');
+    };
+    timer = setTimeout(cleanup, 6000);
+    for (const evt of armEvents) window.addEventListener(evt, onDispatch, true);
+  };
 
   let tStart = null;
   let timer = null;
@@ -699,6 +771,16 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
       }
       return;
     }
+    if (event === 'frame_start') {
+      if (tStart === null) {
+        tStart = now;
+        armDeadline(5000);
+      }
+      page.evaluate((fn) => {
+        if (typeof window[fn] === 'function') window[fn](false);
+      }, armFnName).catch(() => {});
+      return;
+    }
     if (event === 'already_true') {
       rejectHit(new Error('feedbackPredicate became true before click dispatch'));
       return;
@@ -708,22 +790,33 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
     }
   });
 
-  const attachToNavigatedFrame = () => {
-    if (tStart !== null && !settled) {
-      page.evaluate(installWatcher, { arg, token, bindingName, armedInitially: true }).catch(() => {});
+  const attachChildArmers = async () => {
+    for (const frame of page.frames()) {
+      if (frame !== page.mainFrame()) {
+        await frame.evaluate(installChildFrameArmer, { token, bindingName, armFnName }).catch(() => {});
+      }
     }
   };
-  const onFrameNavigated = (frame) => {
-    if (frame === page.mainFrame()) attachToNavigatedFrame();
+  const attachToNavigatedFrame = (frame) => {
+    if (settled) return;
+    if (!frame || frame === page.mainFrame()) {
+      if (tStart !== null) {
+        page.evaluate(installWatcher, { arg, token, bindingName, armFnName, armedInitially: true }).catch(() => {});
+      }
+    } else if (tStart === null) {
+      frame.evaluate(installChildFrameArmer, { token, bindingName, armFnName }).catch(() => {});
+    }
   };
-  page.on('framenavigated', onFrameNavigated);
-  page.on('domcontentloaded', attachToNavigatedFrame);
-  page.on('load', attachToNavigatedFrame);
+  const onMainLifecycle = () => attachToNavigatedFrame(page.mainFrame());
+  page.on('framenavigated', attachToNavigatedFrame);
+  page.on('domcontentloaded', onMainLifecycle);
+  page.on('load', onMainLifecycle);
 
   armDeadline(5000);
 
   try {
-    await page.evaluate(installWatcher, { arg, token, bindingName, armedInitially: false });
+    await page.evaluate(installWatcher, { arg, token, bindingName, armFnName, armedInitially: false });
+    await attachChildArmers();
     const tFallback = performance.now();
     const clickPromise = triggerLocator.click({ noWaitAfter: true, timeout: 5000 });
     clickPromise.catch((err) => rejectHit(err));
@@ -734,9 +827,9 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
   } finally {
     if (timer) clearTimeout(timer);
     listeners.delete(token);
-    page.off('framenavigated', onFrameNavigated);
-    page.off('domcontentloaded', attachToNavigatedFrame);
-    page.off('load', attachToNavigatedFrame);
+    page.off('framenavigated', attachToNavigatedFrame);
+    page.off('domcontentloaded', onMainLifecycle);
+    page.off('load', onMainLifecycle);
   }
 }
 ```

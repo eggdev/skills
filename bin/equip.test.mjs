@@ -150,7 +150,7 @@ test("installAllGlobal installs every discovered skill across all global harness
 });
 
 const YAML_NON_STRING_PLAIN_RE =
-  /^(?:null|Null|NULL|~|true|True|TRUE|false|False|FALSE|y|Y|yes|Yes|YES|n|N|no|No|NO|on|On|ON|off|Off|OFF|[+-]?(?:0|[1-9][0-9_]*)|0o[0-7_]+|0[0-7_]+|0x[0-9a-fA-F_]+|0b[01_]+|[+-]?(?:[0-9][0-9_]*)?\.[0-9_]*(?:[eE][+-]?[0-9]+)?|[+-]?[0-9][0-9_]*[eE][+-]?[0-9]+|[+-]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN)|[+-]?\d+(?::[0-5]?\d)+(?:\.\d+)?|\d{4}-\d{2}-\d{2}(?:[T \t].*)?)$/;
+  /^(?:null|Null|NULL|~|true|True|TRUE|false|False|FALSE|y|Y|yes|Yes|YES|n|N|no|No|NO|on|On|ON|off|Off|OFF|[+-]?[0-9][0-9_]*|[+-]?0o[0-7_]+|[+-]?0x[0-9a-fA-F_]+|[+-]?0b[01_]+|[+-]?(?:[0-9][0-9_]*\.[0-9_]*|\.[0-9][0-9_]*)(?:[eE][+-]?[0-9_]+)?|[+-]?[0-9][0-9_]*[eE][+-]?[0-9_]+|[+-]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN)|[+-]?[0-9][0-9_]*(?::[0-5]?[0-9])+(?:\.[0-9_]*)?|\d{4}-\d{1,2}-\d{1,2}(?:[Tt \t].*)?)$/;
 
 function validateSkillFrontmatter(raw, expectedName) {
   const match = raw.match(/^---\n([\s\S]*?)\n---(?:\n|$)/);
@@ -269,6 +269,18 @@ test("validateSkillFrontmatter rejects block scalars, anchors, comments, wrapped
   );
   assert.throws(
     () => validateSkillFrontmatter("---\nname: demo\ndescription: 123\n---\n", "demo"),
+    /non-string YAML type/,
+  );
+  assert.throws(
+    () => validateSkillFrontmatter("---\nname: demo\ndescription: 0800\n---\n", "demo"),
+    /non-string YAML type/,
+  );
+  assert.throws(
+    () => validateSkillFrontmatter("---\nname: demo\ndescription: -0800\n---\n", "demo"),
+    /plain scalar/,
+  );
+  assert.throws(
+    () => validateSkillFrontmatter("---\nname: demo\ndescription: 00.5\n---\n", "demo"),
     /non-string YAML type/,
   );
   assert.throws(
