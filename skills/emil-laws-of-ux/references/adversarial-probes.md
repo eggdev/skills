@@ -214,15 +214,10 @@ async () => {
   };
   const establishesContainingBlock = (style, forPos, cur, pendingEl) => {
     if (forPos !== 'absolute' && forPos !== 'fixed') return true;
-    if (
-      forPos === 'absolute' &&
-      (style.position !== 'static' ||
-        (pendingEl instanceof HTMLElement &&
-          pendingEl.offsetParent === cur &&
-          cur !== document.body))
-    ) {
-      return true;
+    if (forPos === 'absolute' && pendingEl instanceof HTMLElement && pendingEl.offsetParent !== null) {
+      return pendingEl.offsetParent === cur;
     }
+    if (forPos === 'absolute' && style.position !== 'static') return true;
     return (
       (style.transform && style.transform !== 'none') ||
       (style.translate && style.translate !== 'none') ||
@@ -232,7 +227,6 @@ async () => {
       (style.perspective && style.perspective !== 'none') ||
       (style.filter && style.filter !== 'none') ||
       (style.backdropFilter && style.backdropFilter !== 'none') ||
-      (style.containerType && style.containerType !== 'normal') ||
       style.contentVisibility === 'auto' ||
       /\b(paint|layout|strict|content)\b/.test(style.contain || '') ||
       /\b(transform|translate|rotate|scale|offset-path|perspective|filter|backdrop-filter|contain)\b/.test(style.willChange || '')
@@ -597,22 +591,19 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
   const armFnName = `__emilDohertyArm_${token}`;
   const installWatcher = new Function(
     'payload',
-    `const predicate = (${String(feedbackPredicate)});
+    `const runPred = (document, window, __arg) => (${String(feedbackPredicate)})(__arg);
      const { arg, token, bindingName, armFnName, armedInitially } = payload;
      const guardKey = '__emilDoherty_' + token;
      if (window[guardKey]) return;
      window[guardKey] = true;
      let armed = Boolean(armedInitially);
      let arming = false;
+     let preCheckPending = false;
+     let pendingHit = false;
      let done = false;
      let observing = false;
-     let preMutated = false;
-     let lastPreValue = false;
-     let preSeq = 0;
-     let mutatedSinceArm = false;
      let rafId = 0;
      let microScheduled = false;
-     let preObs = null;
      let obs = null;
      const stopAt = performance.now() + 6000;
      const armEvents = ['pointerdown', 'mousedown', 'keydown', 'click'];
@@ -627,7 +618,6 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
          cancelAnimationFrame(rafId);
          rafId = 0;
        }
-       if (preObs) preObs.disconnect();
        if (obs) obs.disconnect();
        for (const evt of armEvents) window.removeEventListener(evt, armOnDispatch, true);
        for (const evt of postEvents) window.removeEventListener(evt, scheduleMicroCheck, false);
@@ -643,6 +633,17 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
        done = true;
        cleanup();
        notify(event);
+     };
+     const reportHit = () => {
+       if (done) return;
+       if (preCheckPending) {
+         if (!pendingHit) {
+           pendingHit = true;
+           notify('candidate_hit');
+         }
+         return;
+       }
+       finish('hit');
      };
      const ensureObserving = () => {
        if (!observing && document.documentElement && obs) {
@@ -671,20 +672,16 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
        }
        ensureObserving();
        try {
-         const res = predicate(arg);
+         const res = runPred(document, window, arg);
          if (res && typeof res.then === 'function') {
-           res.then((ok) => { if (ok) finish('hit'); }, () => {});
+           res.then((ok) => { if (ok) reportHit(); }, () => {});
          } else if (res) {
-           finish('hit');
+           reportHit();
            return;
          }
        } catch {}
        scheduleRaf();
      };
-     function onPostMutation() {
-       if (arming || armed) mutatedSinceArm = true;
-       scheduleMicroCheck();
-     }
      function scheduleMicroCheck() {
        if (done || !armed || microScheduled) return;
        microScheduled = true;
@@ -693,89 +690,73 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
          evaluateNow();
        });
      }
-     function activateArmed() {
-       if (done || armed) return;
-       armed = true;
-       ensureObserving();
-       evaluateNow();
-     }
-     function samplePreMutation() {
-       if (done || armed || arming) return;
-       preMutated = true;
-       const seq = ++preSeq;
-       try {
-         const r = predicate(arg);
-         if (r && typeof r.then === 'function') {
-           r.then((val) => {
-             if (!armed && !arming && seq === preSeq) lastPreValue = Boolean(val);
-           }, () => {});
-         } else {
-           lastPreValue = Boolean(r);
+     function buildPreSnapshot() {
+       const snapDoc = document.implementation.createHTMLDocument(document.title);
+       if (document.documentElement) {
+         const clonedRoot = snapDoc.importNode(document.documentElement, true);
+         snapDoc.replaceChild(clonedRoot, snapDoc.documentElement);
+         const liveEls = document.documentElement.querySelectorAll('*');
+         const cloneEls = clonedRoot.querySelectorAll('*');
+         if (liveEls.length === cloneEls.length && liveEls.length <= 2500) {
+           for (let i = 0; i < liveEls.length; i += 1) {
+             const rect = liveEls[i].getBoundingClientRect();
+             const ce = cloneEls[i];
+             ce.getBoundingClientRect = () => rect;
+             if (liveEls[i] instanceof HTMLInputElement || liveEls[i] instanceof HTMLTextAreaElement || liveEls[i] instanceof HTMLSelectElement) {
+               ce.value = liveEls[i].value;
+               if ('checked' in liveEls[i]) ce.checked = liveEls[i].checked;
+             }
+           }
          }
-       } catch {}
+       }
+       const snapWin = new Proxy(window, {
+         get(target, prop) {
+           if (prop === 'document') return snapDoc;
+           const val = Reflect.get(target, prop, target);
+           return typeof val === 'function' ? val.bind(target) : val;
+         },
+       });
+       return { snapDoc, snapWin };
      }
      function armFromTrigger(skipPreCheck) {
        if (done || armed || arming) return;
-       const pendingPreRecords = preObs ? preObs.takeRecords() : [];
-       if (pendingPreRecords.length > 0) preMutated = true;
-       if (preObs) {
-         preObs.disconnect();
-         preObs = null;
-       }
        arming = true;
-       mutatedSinceArm = false;
-       const preHtml = preMutated && document.documentElement ? document.documentElement.outerHTML : '';
-       ensureObserving();
-       if (obs) obs.takeRecords();
        for (const evt of armEvents) window.removeEventListener(evt, armOnDispatch, true);
        window.removeEventListener('message', onArmMessage, true);
        notify('start');
        if (!skipPreCheck) {
-         if (lastPreValue) {
-           finish('already_true');
-           return;
-         }
          try {
-           const pre = predicate(arg);
+           const pre = runPred(document, window, arg);
            if (pre && typeof pre.then === 'function') {
-             if (!preMutated) {
-               pre.catch(() => {});
-               activateArmed();
-               return;
-             }
-             pre.then(
-               (wasTrue) => {
-                 if (done) return;
-                 if (!wasTrue) {
-                   activateArmed();
-                   return;
-                 }
-                 const curHtml = document.documentElement ? document.documentElement.outerHTML : '';
-                 const hadPostMut = (mutatedSinceArm || (obs && obs.takeRecords().length > 0)) && curHtml !== preHtml;
-                 if (!hadPostMut) {
-                   finish('already_true');
-                   return;
-                 }
-                 Promise.resolve()
-                   .then(() => predicate(arg))
-                   .then(
-                     (stillTrue) => {
-                       if (done) return;
-                       if (!stillTrue) {
-                         finish('already_true');
-                         return;
-                       }
-                       activateArmed();
-                     },
-                     () => {
-                       if (!done) activateArmed();
-                     },
-                   );
-               },
-               () => {
-                 if (!done) activateArmed();
-               },
-             );
+             pre.catch(() => {});
+             preCheckPending = true;
+             const { snapDoc, snapWin } = buildPreSnapshot();
+             Promise.resolve()
+               .then(() => runPred(snapDoc, snapWin, arg))
+               .then(
+                 (wasTrueOnPreDoc) => {
+                   preCheckPending = false;
+                   if (done) return;
+                   if (wasTrueOnPreDoc) {
+                     finish('already_true');
+                     return;
+                   }
+                   if (pendingHit) {
+                     finish('hit');
+                     return;
+                   }
+                   evaluateNow();
+                 },
+                 () => {
+                   preCheckPending = false;
+                   if (done) return;
+                   if (pendingHit) finish('hit');
+                   else evaluateNow();
+                 },
+               );
+             armed = true;
+             ensureObserving();
+             scheduleRaf();
              return;
            }
            if (pre) {
@@ -793,21 +774,12 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
        armFromTrigger(false);
      }
      window[armFnName] = armFromTrigger;
-     obs = new MutationObserver(onPostMutation);
+     obs = new MutationObserver(scheduleMicroCheck);
      for (const evt of postEvents) window.addEventListener(evt, scheduleMicroCheck, false);
      if (armed) {
        ensureObserving();
        evaluateNow();
      } else {
-       preObs = new MutationObserver(samplePreMutation);
-       if (document.documentElement) {
-         preObs.observe(document.documentElement, {
-           childList: true,
-           subtree: true,
-           attributes: true,
-           characterData: true,
-         });
-       }
        window.addEventListener('message', onArmMessage, true);
        for (const evt of armEvents) window.addEventListener(evt, armOnDispatch, true);
      }`,
@@ -850,6 +822,7 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
   };
 
   let tStart = null;
+  let tCandidate = null;
   let timer = null;
   let settled = false;
   let resolveHit;
@@ -898,8 +871,12 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
       rejectHit(new Error('feedbackPredicate became true before click dispatch'));
       return;
     }
+    if (event === 'candidate_hit') {
+      if (tCandidate === null) tCandidate = now;
+      return;
+    }
     if (event === 'hit') {
-      resolveHit(now);
+      resolveHit(tCandidate !== null ? tCandidate : now);
     }
   });
 
