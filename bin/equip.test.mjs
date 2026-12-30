@@ -4,7 +4,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { installAllGlobal, installSkill, secondaryTargets } from "./equip.mjs";
+import { discoverSkills, installAllGlobal, installSkill, secondaryTargets } from "./equip.mjs";
+import { parseFrontmatter } from "../hooks/rule-gate.mjs";
 
 function makeTempSkill(root, name = "demo-skill") {
   const dir = path.join(root, "repo", "skills", name);
@@ -145,5 +146,23 @@ test("installAllGlobal installs every discovered skill across all global harness
     assert.ok(fs.existsSync(path.join(home, ".agents", "skills", "alpha-skill", "SKILL.md")));
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("every checked-in skill has a matching name and single-line description <= 180 chars", () => {
+  const repoSkillsDir = path.join(path.dirname(import.meta.dirname), "skills");
+  const skills = discoverSkills(repoSkillsDir);
+  assert.ok(skills.length > 0, "expected at least one checked-in skill");
+  for (const skill of skills) {
+    const raw = fs.readFileSync(path.join(skill.dir, "SKILL.md"), "utf8");
+    const { meta } = parseFrontmatter(raw);
+    assert.equal(meta.name, skill.name, `${skill.name}: frontmatter name must match directory`);
+    assert.ok(
+      typeof meta.description === "string" &&
+        meta.description.length > 0 &&
+        meta.description.length <= 180 &&
+        !meta.description.includes("\n"),
+      `${skill.name}: description must be a single line of 1..180 chars (got ${String(meta.description).length})`,
+    );
   }
 });
