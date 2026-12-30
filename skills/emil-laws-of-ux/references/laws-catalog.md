@@ -10,7 +10,7 @@ Grouped into the 6 evaluation lanes used by `emil-laws-of-ux`. Every entry co-lo
 
 ### 1. Doherty Threshold
 - **Source:** `https://lawsofux.com/doherty-threshold/` | Category: Theory | Tags: usability, time
-- **Origin:** Walter J. Doherty & Ahrvind J. Thadani (1982, IBM Systems Journal). Set the target computer response threshold at `400ms` (replacing the older `2,000ms` standard), noting sub-`400ms` interaction keeps both human and computer in continuous rhythm.
+- **Origin:** Walter J. Doherty & Ahrvind J. Thadhani (1982, "The Economic Value of Rapid Response Time", IBM Technical Report GE20-0752-0; building on Thadhani's 1981 *IBM Systems Journal* study). Set the target computer response threshold at `400ms` (replacing the older `2,000ms` standard), noting sub-`400ms` interaction keeps both human and computer in continuous rhythm.
 - **Definition & Why:** Productivity soars when a computer and its users interact at a pace (`< 400ms`) where neither waits on the other. Past `400ms`, attention drifts toward competing thoughts and perceived control drops.
 - **Takeaways:**
   - Provide system feedback within `400ms` to hold attention and sustain productivity.
@@ -64,7 +64,7 @@ Grouped into the 6 evaluation lanes used by `emil-laws-of-ux`. Every entry co-lo
 
 ### 5. Hick's Law
 - **Source:** `https://lawsofux.com/hicks-law/` | Category: Theory | Tags: usability, cognitive load, complexity, time
-- **Origin:** William Edmund Hick & Ray Hyman (1952). Reaction time grows logarithmically with stimulus count and complexity: `RT = a + b log2(n)`.
+- **Origin:** William Edmund Hick (1952) & Ray Hyman (1953). Reaction time grows logarithmically with stimulus count and complexity: `RT = a + b log2(n)`.
 - **Definition & Why:** The time to make a decision increases with the number and complexity of choices. Every extra stimulus demands interpretation time and working-memory capacity.
 - **Takeaways:**
   - Minimize choices when response speed is critical.

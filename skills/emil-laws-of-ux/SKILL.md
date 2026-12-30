@@ -40,6 +40,8 @@ Select the vital 20% of journeys that drive 80% of user outcomes (first-run arri
 
 ### Step 2 - Drive Live Demo & Run Browser Probes
 
+When no live runtime is reachable (Hard Rule 1), skip Step 2 browser execution and proceed to Step 3 in static-only mode.
+
 Load [references/adversarial-probes.md](references/adversarial-probes.md). Execute each scoped journey at `1440x900` and `390x844`. At every step:
 1. Measure click/submit-to-visible-feedback latency (`< 400ms` *Doherty Threshold*) and note any silent stall.
 2. Execute `runLawsOfUxProbe()` via Playwright `page.evaluate()` or `agent-browser eval` to capture Fitts target sizes, adjacent gaps, cursor-to-CTA distance, choice counts, ungrouped lists, missing `autocomplete`, unlabeled icon buttons, Gestalt label-to-field spacing ratios, and competing primary CTAs.
@@ -80,11 +82,12 @@ Emit five sections in order:
 1. **Verdict:**
    - `Hostile`: `>= 1` `BLOCKER`
    - `Friction-Heavy`: `0` `BLOCKER`s and `>= 1` `FRICTION`
-   - `Needs-Polish`: `0` `BLOCKER`s, `0` `FRICTION`, and `>= 3` `POLISH`
-   - `Spick-and-Span`: `0` `BLOCKER`s, `0` `FRICTION`, and `<= 2` `POLISH`
-2. **6-Lane Scorecard:** Every lane with pass/fail/unverified counts covering all 30 laws.
+   - `Unverified`: `0` `BLOCKER`s, `0` `FRICTION`, and `>= 1` scoped law `UNVERIFIED (static-only)`
+   - `Needs-Polish`: `0` `BLOCKER`s, `0` `FRICTION`, `0` `UNVERIFIED`, and `>= 3` `POLISH`
+   - `Spick-and-Span`: `0` `BLOCKER`s, `0` `FRICTION`, `0` `UNVERIFIED`, and `<= 2` `POLISH`
+2. **6-Lane Scorecard:** Every lane with pass/fail/N-A/unverified counts (all 30 laws on default runs; selected lane laws plus `SKIPPED (lane-scoped)` for unselected lanes on `lane <1-6>`).
 3. **Ranked Findings Table:** `Severity | Law(s) | Route / file:line | Observed Failure & Metric | Concrete Fix`.
-4. **Journey Peak-End Arc:** `Entry -> Worst Friction -> Value Peak -> End` with screenshot paths for desktop and mobile.
+4. **Journey Peak-End Arc:** `Entry -> Worst Friction -> Value Peak -> End` with screenshot paths for desktop and mobile when a live runtime ran, or `UNVERIFIED (static-only - no live screenshots)` when no runtime was reachable.
 5. **Repeatable Demo Recipe:** Exact command/schedule block to re-run this adversarial suite continuously (and `UNVERIFIED` hardware/auth gaps).
 
 When invoked with `+ fix`, apply root-cause fixes after Step 4 (respecting hard product invariants and ADRs), rebuild, re-run the same live probes and messy-input checks, and report before/after metrics.

@@ -153,14 +153,18 @@ function validateSkillFrontmatter(raw, expectedName) {
   const match = raw.match(/^---\n([\s\S]*?)\n---/);
   assert.ok(match, `${expectedName}: missing YAML frontmatter block`);
   const header = match[1];
-  assert.ok(
-    !/^description:\s*[>|][+-]?\s*$/m.test(header),
-    `${expectedName}: description must not use a YAML block scalar (> or |)`,
-  );
-  assert.ok(
-    !/^description:.*\n[ \t]+\S/m.test(header),
-    `${expectedName}: description must not wrap onto indented continuation lines`,
-  );
+  for (const [idx, line] of header.split("\n").entries()) {
+    const kv = line.match(/^([a-z][a-z0-9-]*):\s+(\S.*)$/);
+    assert.ok(
+      kv,
+      `${expectedName}: frontmatter line ${idx + 1} must be a single-line 'key: value' entry (got ${JSON.stringify(line)})`,
+    );
+    const rawVal = kv[2].trim();
+    assert.ok(
+      !/^[>|]/.test(rawVal),
+      `${expectedName}: frontmatter '${kv[1]}' must not use a YAML block scalar (> or |)`,
+    );
+  }
   const { meta } = parseFrontmatter(raw);
   assert.equal(meta.name, expectedName, `${expectedName}: frontmatter name must match directory`);
   assert.ok(
@@ -188,12 +192,16 @@ test("validateSkillFrontmatter rejects block scalars, wrapped lines, overlong de
     /block scalar/,
   );
   assert.throws(
+    () => validateSkillFrontmatter("---\nname: demo\ndescription: > # comment\n\n  indented text\n---\n", "demo"),
+    /block scalar/,
+  );
+  assert.throws(
     () => validateSkillFrontmatter("---\nname: demo\ndescription: |\n  literal multiline text\n---\n", "demo"),
     /block scalar/,
   );
   assert.throws(
     () => validateSkillFrontmatter("---\nname: demo\ndescription: first line\n  continuation line\n---\n", "demo"),
-    /continuation lines/,
+    /single-line 'key: value'/,
   );
   assert.throws(
     () => validateSkillFrontmatter(`---\nname: demo\ndescription: "${"a".repeat(181)}"\n---\n`, "demo"),
