@@ -1,8 +1,8 @@
 #!/usr/bin/env node
-// Assembles global provider-agnostic agent instructions into ~/.agents/AGENTS.md:
+// Assembles concise global provider-agnostic agent instructions (~4.5 KB) into ~/.agents/AGENTS.md:
 //   home/AGENTS.md + home/multi-agent-orchestrator.md
-//   + optional ~/.config/agent-capabilities/box.md
-//   + pointer to ~/.config/agent-capabilities/manifest.md
+//   (Machine-local inventory lives in ~/.config/agent-capabilities/manifest.md and optional box.md,
+//    referenced on demand rather than duplicated verbatim in Turn-0 instructions.)
 
 import fs from "node:fs";
 import os from "node:os";
@@ -12,38 +12,20 @@ import { fileURLToPath } from "node:url";
 const repoRoot = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const home = os.homedir();
 const agentsDir = process.env.AGENTS_HOME_DIR || path.join(home, ".agents");
-const capDir = process.env.AGENT_CAPABILITIES_DIR || path.join(home, ".config", "agent-capabilities");
 const outPath = path.join(agentsDir, "AGENTS.md");
-const MAX_BYTES = 20_000;
+const MAX_BYTES = 6_500;
 
-export function assembleGlobalInstructions({
-  skillsRepoRoot = repoRoot,
-  capabilitiesDir = capDir,
-} = {}) {
+export function assembleGlobalInstructions({ skillsRepoRoot = repoRoot } = {}) {
   const parts = [
     fs.readFileSync(path.join(skillsRepoRoot, "home", "AGENTS.md"), "utf8").trim(),
     fs.readFileSync(path.join(skillsRepoRoot, "home", "multi-agent-orchestrator.md"), "utf8").trim(),
   ];
 
-  const boxPath = path.join(capabilitiesDir, "box.md");
-  if (fs.existsSync(boxPath)) {
-    const boxText = fs.readFileSync(boxPath, "utf8").trim();
-    if (boxText) parts.push(boxText);
-  }
-
-  parts.push(
-    [
-      "## Live box capabilities",
-      "",
-      "Live machine inventory (SSH hosts, linked T3 environments, 1Password vault/item names, SimLock hosts, CLI tools, and active services) is written to `~/.config/agent-capabilities/manifest.md`. Read it before claiming a tool, secret, peer, or simulator is unavailable.",
-    ].join("\n"),
-  );
-
   const combined = parts.join("\n\n---\n\n") + "\n";
   const byteLen = Buffer.byteLength(combined, "utf8");
   if (byteLen >= MAX_BYTES) {
     throw new Error(
-      `Assembled global instructions (${byteLen} bytes) exceed safety cap (${MAX_BYTES} bytes)`,
+      `Assembled global instructions (${byteLen} bytes) exceed Turn-0 budget cap (${MAX_BYTES} bytes)`,
     );
   }
   return combined;

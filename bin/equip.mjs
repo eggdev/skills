@@ -19,13 +19,50 @@ const COPY_EXCLUDE = /(^|\/)(\.DS_Store|__pycache__|.*\.pyc)$/;
 export function installAllGlobal(opts = {}) {
   const home = opts.home || os.homedir();
   const sDir = opts.skillsDir || skillsDir;
+  const force = Boolean(opts.prune || opts.force);
   const skills = discoverSkills(sDir);
   const scope = { kind: "link", dir: path.join(home, ".agents", "skills") };
   const results = [];
   for (const skill of skills) {
-    results.push({ skill: skill.name, ...installSkill(skill, scope, { home }) });
+    results.push({ skill: skill.name, ...installSkill(skill, scope, { home, force }) });
+  }
+  if (opts.prune) {
+    const keep = new Set(skills.map((s) => s.name));
+    const pruned = pruneGlobalSkills({ home, keep });
+    return { results, pruned };
   }
   return results;
+}
+
+export function pruneGlobalSkills({ home = os.homedir(), keep = new Set() } = {}) {
+  const pruned = [];
+  const dirs = [
+    path.join(home, ".agents", "skills"),
+    path.join(home, ".claude", "skills"),
+    path.join(home, ".codex", "skills"),
+    path.join(home, ".gemini", "config", "skills"),
+    path.join(home, ".gemini", "skills"),
+    path.join(home, ".pi", "agent", "skills"),
+  ];
+  for (const dir of dirs) {
+    let entries = [];
+    try {
+      entries = fs.readdirSync(dir);
+    } catch {
+      continue;
+    }
+    const isAuxUnusedDir =
+      dir.endsWith(path.join(".gemini", "skills")) ||
+      dir.endsWith(path.join(".pi", "agent", "skills"));
+    for (const entry of entries) {
+      if (entry.startsWith(".")) continue;
+      if (!isAuxUnusedDir && keep.has(entry)) continue;
+      const full = path.join(dir, entry);
+      fs.rmSync(full, { recursive: true, force: true });
+      pruned.push(shortPath(full, home));
+    }
+  }
+  return pruned;
 }
 
 export function discoverSkills(dir = skillsDir) {
@@ -64,7 +101,7 @@ function shortPath(target, home = os.homedir()) {
 }
 
 // -> "linked" | "unchanged" | "blocked"
-export function installLink(srcDir, dest) {
+export function installLink(srcDir, dest, { force = false } = {}) {
   fs.mkdirSync(path.dirname(dest), { recursive: true });
   let existing = null;
   try {
@@ -73,9 +110,13 @@ export function installLink(srcDir, dest) {
     /* absent */
   }
   if (existing) {
-    if (!existing.isSymbolicLink()) return "blocked";
-    if (fs.readlinkSync(dest) === srcDir) return "unchanged";
-    fs.rmSync(dest);
+    if (!existing.isSymbolicLink()) {
+      if (!force) return "blocked";
+      fs.rmSync(dest, { recursive: true, force: true });
+    } else {
+      if (fs.readlinkSync(dest) === srcDir) return "unchanged";
+      fs.rmSync(dest);
+    }
   }
   fs.symlinkSync(srcDir, dest);
   return "linked";
@@ -105,8 +146,9 @@ export function secondaryTargets(scopeKind, { home = os.homedir(), proot = proce
 
 export function installSkill(skill, scope, opts = {}) {
   const dest = path.join(scope.dir, skill.name);
+  const force = Boolean(opts.force);
   const status =
-    scope.kind === "link" ? installLink(skill.dir, dest) : installCopy(skill.dir, dest);
+    scope.kind === "link" ? installLink(skill.dir, dest, { force }) : installCopy(skill.dir, dest);
   if (status === "blocked") {
     return {
       status,
@@ -118,7 +160,7 @@ export function installSkill(skill, scope, opts = {}) {
   const blocked = [];
   for (const target of secondaryTargets(scope.kind, opts)) {
     const rel = path.relative(target.dir, dest);
-    const linkStatus = installLink(rel, path.join(target.dir, skill.name));
+    const linkStatus = installLink(rel, path.join(target.dir, skill.name), { force });
     if (linkStatus === "blocked") {
       blocked.push(path.join(shortPath(target.dir, opts.home), skill.name));
     } else {
@@ -147,11 +189,14 @@ Interactive: pick skills, then a scope.
     process.exit(0);
   }
   if (args.includes("--all") && args.includes("--global")) {
-    const results = installAllGlobal();
+    const prune = args.includes("--prune");
+    const out = installAllGlobal({ prune });
+    const results = prune ? out.results : out;
+    const pruned = prune ? out.pruned : [];
     const installed = results.filter((r) => r.status !== "blocked");
     const blocked = results.flatMap((r) => r.blocked);
     console.log(
-      `equipped ${installed.length}/${results.length} skills globally (${blocked.length} blocked)`,
+      `equipped ${installed.length}/${results.length} skills globally (${blocked.length} blocked${prune ? `, ${pruned.length} pruned` : ""})`,
     );
     for (const dest of blocked) {
       console.warn(`blocked (not a symlink): ${dest}`);

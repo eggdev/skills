@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// session-start: injects ~/.config/agent-capabilities/manifest.md (and box.md if
-// present) at session start for both Antigravity and Claude Code. Fail-open.
+// session-start: injects ONLY ~/.config/agent-capabilities/manifest.md (never box.md,
+// preventing 4096-byte truncation) plus bare brain/index.md links if present in cwd.
+// Fail-open across Antigravity, Claude Code, and Codex CLI.
 
 import fs from "node:fs";
 import os from "node:os";
@@ -17,14 +18,28 @@ function truncateBytes(text, maxBytes) {
   return buf.subarray(0, maxBytes - 32).toString("utf8").replace(/\uFFFD+$/, "") + "\n\n[truncated]";
 }
 
+export function extractBrainIndexLinks(raw) {
+  const lines = String(raw || "")
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(
+      (l) =>
+        l &&
+        (l.startsWith("#") ||
+          /\[[^\]]+\]\([^)]+\)/.test(l) ||
+          /(?:^|[\s`(])brain\/[\w./-]+\.md\b/.test(l)),
+    );
+  return (lines.length > 0 ? lines.join("\n") : String(raw || "").trim()).trim();
+}
+
 export function runSessionStart(input, opts = {}) {
   const home = opts.home || os.homedir();
+  const cwd = opts.cwd || input?.cwd || process.cwd();
   const capDir =
     opts.capDir ||
     process.env.AGENT_CAPABILITIES_DIR ||
     path.join(home, ".config", "agent-capabilities");
   const manifestPath = path.join(capDir, "manifest.md");
-  const boxPath = path.join(capDir, "box.md");
   const refreshScript =
     opts.refreshScript ||
     path.join(
@@ -56,14 +71,23 @@ export function runSessionStart(input, opts = {}) {
   }
 
   const parts = [];
-  for (const p of [manifestPath, boxPath]) {
-    try {
-      const txt = fs.readFileSync(p, "utf8").trim();
-      if (txt) parts.push(txt);
-    } catch {
-      /* optional */
-    }
+  try {
+    const manifestTxt = fs.readFileSync(manifestPath, "utf8").trim();
+    if (manifestTxt) parts.push(manifestTxt);
+  } catch {
+    /* optional */
   }
+
+  // Lauren Tan's 10-line inject-brain pattern: inject bare brain/index.md links when present in cwd.
+  const brainIndexPath = path.join(cwd, "brain", "index.md");
+  try {
+    const brainRaw = fs.readFileSync(brainIndexPath, "utf8").trim();
+    const brainLinks = extractBrainIndexLinks(brainRaw);
+    if (brainLinks) parts.push(`# Brain Index (brain/index.md)\n${brainLinks}`);
+  } catch {
+    /* optional */
+  }
+
   const combined = truncateBytes(parts.join("\n\n"), MAX_INJECT_BYTES).trim();
 
   const isAntigravity = typeof input?.hookEventName === "string";

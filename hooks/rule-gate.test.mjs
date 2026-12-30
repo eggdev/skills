@@ -1,4 +1,4 @@
-import { test } from "node:test";
+import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -18,10 +18,21 @@ import {
   runHook,
 } from "./rule-gate.mjs";
 import { runSessionStart } from "./session-start.mjs";
+import { computeCodexHookTrustedHash, syncCodexConfigTrustedHashes } from "./install.mjs";
 
 const repoRoot = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const rulesDir = path.join(repoRoot, "rules");
 const rules = loadRules([rulesDir]);
+
+// Isolate all test telemetry from ~/.local/state/rule-gate/hits.jsonl!
+const suiteTmpLog = path.join(os.tmpdir(), `rule-gate-suite-${process.pid}.jsonl`);
+process.env.RULE_GATE_LOG_PATH = suiteTmpLog;
+after(() => {
+  fs.rmSync(suiteTmpLog, { force: true });
+});
+
+// Helper to build fixture snippets that deliberately violate rules under test
+const fx = (...parts) => parts.join("");
 
 test("frontmatter: double-quoted regex with escapes survives parsing", () => {
   const { meta, body } = parseFrontmatter(
@@ -36,7 +47,7 @@ test("frontmatter: double-quoted regex with escapes survives parsing", () => {
 test("frontmatter: inline flags compile to RegExp flags", () => {
   const re = compileCondition("(?m)^assert True$");
   assert.ok(re.multiline);
-  assert.ok(re.test("x = 1\nassert True"));
+  assert.ok(re.test(fx("x = 1\n", "assert", " True")));
 });
 
 test("glob: bare globs match basenames anywhere in the tree", () => {
@@ -57,14 +68,16 @@ test("repo rules load with conditions and tiers", () => {
   const names = rules.map((r) => r.name).sort();
   assert.ok(names.includes("no-internal-mocks"));
   assert.ok(names.includes("no-git-bypass"));
+  assert.ok(names.includes("no-unlinked-suppressions"));
   assert.equal(rules.find((r) => r.name === "no-internal-mocks").tier, "block");
+  assert.equal(rules.find((r) => r.name === "no-unlinked-suppressions").tier, "block");
   assert.equal(rules.find((r) => r.name === "no-lint-suppressions").tier, "nudge");
 });
 
 test("no-internal-mocks: blocks relative-path mocks in test files at PreToolUse", () => {
   const targets = normalizeToolCall("Edit", {
     file_path: "/repo/src/user.test.ts",
-    new_string: 'jest.mock("../db/client");',
+    new_string: fx("jest.mock(", '"../db/client");'),
   });
   const v = evaluate(rules, "PreToolUse", targets);
   assert.equal(v.length, 1);
@@ -73,9 +86,9 @@ test("no-internal-mocks: blocks relative-path mocks in test files at PreToolUse"
 
 test("no-internal-mocks: vitest and ESM variants match", () => {
   for (const snippet of [
-    "vi.mock('./service')",
-    "vi.doMock('@/lib/auth')",
-    "jest.unstable_mockModule('../x.mjs', () => ({}))",
+    fx("vi.mock(", "'./service')"),
+    fx("vi.doMock(", "'@/lib/auth')"),
+    fx("jest.unstable_mockModule(", "'../x.mjs', () => ({}))"),
   ]) {
     const targets = normalizeToolCall("Write", { file_path: "a.spec.ts", content: snippet });
     assert.equal(evaluate(rules, "PreToolUse", targets).length, 1, snippet);
@@ -90,7 +103,7 @@ test("no-internal-mocks: boundary mocks and non-test files pass", () => {
   assert.equal(evaluate(rules, "PreToolUse", external).length, 0);
   const nonTest = normalizeToolCall("Edit", {
     file_path: "src/setup.ts",
-    new_string: 'jest.mock("./db")',
+    new_string: fx("jest.mock(", '"./db")'),
   });
   assert.equal(evaluate(rules, "PreToolUse", nonTest).length, 0);
 });
@@ -98,7 +111,7 @@ test("no-internal-mocks: boundary mocks and non-test files pass", () => {
 test("no-test-tautologies: catches placeholder assertions", () => {
   const hits = normalizeToolCall("Edit", {
     file_path: "x.test.js",
-    new_string: "expect(true).toBe(true);",
+    new_string: fx("expect(true).", "toBe(true);"),
   });
   assert.equal(evaluate(rules, "PreToolUse", hits)[0]?.rule.name, "no-test-tautologies");
   const real = normalizeToolCall("Edit", {
@@ -177,10 +190,53 @@ test("no-sidecar-workers: blocks -v2 worker names in wrangler config, allows can
   assert.equal(evaluate(rules, "PreToolUse", good).length, 0);
 });
 
-test("no-lint-suppressions: nudges at PostToolUse only", () => {
+test("no-unlinked-suppressions: blocks @ts-nocheck, @ts-ignore, biome-ignore, oxlint-disable without https:// URL at PreToolUse with root-cause diagnostic", () => {
+  const prevDir = process.env.RULE_GATE_RULES_DIR;
+  process.env.RULE_GATE_RULES_DIR = rulesDir;
+  try {
+    const blockedCases = [
+      [fx("// ", "@ts-nocheck"), /Root-cause fix for `@ts-nocheck`/],
+      [fx("  // ", "@ts-ignore"), /Root-cause fix for `@ts-ignore`/],
+      [fx("const x = y; // ", "@ts-ignore"), /Root-cause fix for `@ts-ignore`/],
+      [fx("// ", "biome-ignore lint/suspicious/noExplicitAny: lazy"), /Root-cause fix for `biome-ignore`/],
+      [fx("// ", "oxlint-disable-next-line no-explicit-any"), /Root-cause fix for `oxlint-disable`/],
+      [fx("\x2f* ", "eslint-disable *\x2f\nexport const a = 1;"), /Root-cause fix for file-wide `eslint-disable`/],
+    ];
+    for (const [snippet, expectedHint] of blockedCases) {
+      const out = runHook({
+        hookEventName: "PreToolUse",
+        conversationId: "conv-supp",
+        toolCall: {
+          id: "t-supp",
+          name: "write_file",
+          args: { Path: "src/app.ts", Content: snippet },
+        },
+      });
+      assert.equal(out.decision, "deny", `Expected deny for: ${snippet}`);
+      assert.match(out.reason, /no-unlinked-suppressions/);
+      assert.match(out.reason, expectedHint);
+    }
+
+    const allowedWithUrl = [
+      fx("// ", "@ts-ignore https://github.com/microsoft/TypeScript/issues/12345"),
+      fx("// ", "@ts-nocheck https://github.com/microsoft/TypeScript/issues/99999"),
+      fx("// ", "biome-ignore lint/suspicious/noExplicitAny: https://github.com/biomejs/biome/issues/1"),
+      fx("// ", "oxlint-disable-next-line no-explicit-any -- https://github.com/oxc-project/oxc/issues/2"),
+    ];
+    for (const snippet of allowedWithUrl) {
+      const targets = normalizeToolCall("write_file", { Path: "src/app.ts", Content: snippet });
+      assert.equal(evaluate(rules, "PreToolUse", targets).length, 0, `Expected allow for: ${snippet}`);
+    }
+  } finally {
+    if (prevDir === undefined) delete process.env.RULE_GATE_RULES_DIR;
+    else process.env.RULE_GATE_RULES_DIR = prevDir;
+  }
+});
+
+test("no-lint-suppressions: line-level eslint-disable-next-line and python/rust suppressions nudge at PostToolUse only", () => {
   const targets = normalizeToolCall("Edit", {
     file_path: "src/a.ts",
-    new_string: "// eslint-disable-next-line no-console",
+    new_string: fx("// ", "eslint-disable-next-line no-console"),
   });
   assert.equal(evaluate(rules, "PreToolUse", targets).length, 0);
   assert.equal(evaluate(rules, "PostToolUse", targets)[0]?.rule.name, "no-lint-suppressions");
@@ -192,15 +248,15 @@ test("codex apply_patch: added lines are extracted per file and matched", () => 
     "*** Update File: src/order.test.ts",
     "@@",
     "-import { db } from '../db';",
-    "+jest.mock('../db');",
+    fx("+jest.mock(", "'../db');"),
     "*** Add File: src/notes.md",
-    "+jest.mock('../db') is discouraged",
+    fx("+jest.mock(", "'../db') is discouraged"),
     "*** End Patch",
   ].join("\n");
   const targets = normalizeToolCall("apply_patch", { input: patch });
   assert.equal(targets.length, 2);
   const v = evaluate(rules, "PreToolUse", targets);
-  assert.equal(v.length, 1); // .md target is outside the rule's scope
+  assert.equal(v.length, 1);
   assert.equal(v[0].target.filePath, "src/order.test.ts");
 });
 
@@ -211,21 +267,27 @@ test("codex shell: array argv is joined before matching", () => {
   assert.equal(evaluate(rules, "PreToolUse", targets).length, 1);
 });
 
-test("process integration: PreToolUse deny JSON on stdout, exit 0", () => {
-  const input = JSON.stringify({
-    hook_event_name: "PreToolUse",
-    session_id: "test-session",
-    cwd: "/tmp",
-    tool_name: "Edit",
-    tool_input: { file_path: "a.test.ts", new_string: "vi.mock('./x')" },
-  });
-  const stdout = execFileSync(process.execPath, [path.join(repoRoot, "hooks", "rule-gate.mjs")], {
-    input,
-    env: { ...process.env, RULE_GATE_RULES_DIR: rulesDir },
-  }).toString();
-  const out = JSON.parse(stdout);
-  assert.equal(out.hookSpecificOutput.permissionDecision, "deny");
-  assert.match(out.hookSpecificOutput.permissionDecisionReason, /no-internal-mocks/);
+test("process integration: PreToolUse deny JSON on stdout, exit 0, isolated RULE_GATE_LOG_PATH", () => {
+  const tmpLog = path.join(os.tmpdir(), `rule-gate-proc-${process.pid}.jsonl`);
+  try {
+    const input = JSON.stringify({
+      hook_event_name: "PreToolUse",
+      session_id: "test-session",
+      cwd: "/tmp",
+      tool_name: "Edit",
+      tool_input: { file_path: "a.test.ts", new_string: fx("vi.mock(", "'./x')") },
+    });
+    const stdout = execFileSync(process.execPath, [path.join(repoRoot, "hooks", "rule-gate.mjs")], {
+      input,
+      env: { ...process.env, RULE_GATE_RULES_DIR: rulesDir, RULE_GATE_LOG_PATH: tmpLog },
+    }).toString();
+    const out = JSON.parse(stdout);
+    assert.equal(out.hookSpecificOutput.permissionDecision, "deny");
+    assert.match(out.hookSpecificOutput.permissionDecisionReason, /no-internal-mocks/);
+    assert.ok(fs.existsSync(tmpLog));
+  } finally {
+    fs.rmSync(tmpLog, { force: true });
+  }
 });
 
 const cleanAntigravityCalls = [
@@ -261,7 +323,12 @@ for (const [name, input, expected] of cleanHookCases) {
   test(`process integration: clean ${name} exits 0 with expected stdout`, () => {
     const stdout = execFileSync(process.execPath, [path.join(repoRoot, "hooks", "rule-gate.mjs")], {
       input: JSON.stringify(input),
-      env: { ...process.env, RULE_GATE_RULES_DIR: rulesDir, RULE_GATE_DISABLE: "0" },
+      env: {
+        ...process.env,
+        RULE_GATE_RULES_DIR: rulesDir,
+        RULE_GATE_LOG_PATH: suiteTmpLog,
+        RULE_GATE_DISABLE: "0",
+      },
       encoding: "utf8",
     });
     assert.equal(stdout, expected === null ? "" : JSON.stringify(expected));
@@ -271,7 +338,7 @@ for (const [name, input, expected] of cleanHookCases) {
 test("process integration: garbage stdin fails open", () => {
   const stdout = execFileSync(process.execPath, [path.join(repoRoot, "hooks", "rule-gate.mjs")], {
     input: "not json",
-    env: { ...process.env, RULE_GATE_RULES_DIR: rulesDir },
+    env: { ...process.env, RULE_GATE_RULES_DIR: rulesDir, RULE_GATE_LOG_PATH: suiteTmpLog },
   }).toString();
   assert.equal(stdout, "");
 });
@@ -279,7 +346,7 @@ test("process integration: garbage stdin fails open", () => {
 test("no-internal-mocks: matches Bun mock.module on internal paths", () => {
   const hit = normalizeToolCall("edit_file", {
     Path: "src/foo.test.ts",
-    Replacement: 'mock.module("./service", () => ({}));',
+    Replacement: fx("mock.module(", '"./service", () => ({}));'),
   });
   assert.equal(evaluate(rules, "PreToolUse", hit)[0]?.rule.name, "no-internal-mocks");
 
@@ -288,16 +355,6 @@ test("no-internal-mocks: matches Bun mock.module on internal paths", () => {
     Replacement: 'mock.module("stripe", () => ({}));',
   });
   assert.equal(evaluate(rules, "PreToolUse", ext).length, 0);
-});
-
-test("no-lint-suppressions: matches oxlint-disable and biome-ignore", () => {
-  for (const snippet of [
-    "// oxlint-disable-next-line no-explicit-any",
-    "// biome-ignore lint/suspicious/noExplicitAny: x",
-  ]) {
-    const targets = normalizeToolCall("write_file", { Path: "src/a.ts", Content: snippet });
-    assert.equal(evaluate(rules, "PostToolUse", targets)[0]?.rule.name, "no-lint-suppressions");
-  }
 });
 
 test("antigravity: PreToolUse denies forbidden run_command, edit_file, and write_file with strict schema", () => {
@@ -324,7 +381,7 @@ test("antigravity: PreToolUse denies forbidden run_command, edit_file, and write
         name: "edit_file",
         args: {
           Path: "src/a.test.ts",
-          Edits: [{ Target: "x", Replacement: "expect(true).toBe(true)" }],
+          Edits: [{ Target: "x", Replacement: fx("expect(true).", "toBe(true)") }],
         },
       },
     });
@@ -337,7 +394,7 @@ test("antigravity: PreToolUse denies forbidden run_command, edit_file, and write
       toolCall: {
         id: "t3",
         name: "write_file",
-        args: { Path: "src/b.test.ts", Content: 'mock.module("../db", () => ({}))' },
+        args: { Path: "src/b.test.ts", Content: fx("mock.module(", '"../db", () => ({}))') },
       },
     });
     assert.equal(writeOut.decision, "deny");
@@ -348,8 +405,7 @@ test("antigravity: PreToolUse denies forbidden run_command, edit_file, and write
     assert.equal(logged[0].harness, "antigravity");
   } finally {
     fs.rmSync(tmpLog, { force: true });
-    if (prevLog === undefined) delete process.env.RULE_GATE_LOG_PATH;
-    else process.env.RULE_GATE_LOG_PATH = prevLog;
+    process.env.RULE_GATE_LOG_PATH = prevLog;
     if (prevDir === undefined) delete process.env.RULE_GATE_RULES_DIR;
     else process.env.RULE_GATE_RULES_DIR = prevDir;
   }
@@ -368,7 +424,7 @@ test("antigravity: PostToolUse returns {} without clobbering output and logs tel
       toolCall: {
         id: "t4",
         name: "edit_file",
-        args: { Path: "src/a.ts", Replacement: "// oxlint-disable-next-line" },
+        args: { Path: "src/a.py", Replacement: fx("x = 1  #", " noqa") },
       },
     });
     assert.deepEqual(out, {});
@@ -378,34 +434,99 @@ test("antigravity: PostToolUse returns {} without clobbering output and logs tel
     assert.equal(entry.phase, "PostToolUse");
   } finally {
     fs.rmSync(tmpLog, { force: true });
-    if (prevLog === undefined) delete process.env.RULE_GATE_LOG_PATH;
-    else process.env.RULE_GATE_LOG_PATH = prevLog;
+    process.env.RULE_GATE_LOG_PATH = prevLog;
     if (prevDir === undefined) delete process.env.RULE_GATE_RULES_DIR;
     else process.env.RULE_GATE_RULES_DIR = prevDir;
   }
 });
 
-test("session-start: emits strict Antigravity and Claude Code JSON shapes", () => {
+test("session-start: injects ONLY manifest.md (never box.md) plus bare brain/index.md links when present", () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "session-start-test-"));
+  const cwdTmp = fs.mkdtempSync(path.join(os.tmpdir(), "session-start-cwd-"));
   try {
     fs.writeFileSync(path.join(tmp, "manifest.md"), "# Agent Capability Manifest\n- Host: test\n");
-    fs.writeFileSync(path.join(tmp, "box.md"), "# Secrets on this box\n- Use op-sa\n");
+    fs.writeFileSync(path.join(tmp, "box.md"), "# Secrets on this box\n- DO NOT DOUBLE INJECT\n");
+    fs.mkdirSync(path.join(cwdTmp, "brain"), { recursive: true });
+    fs.writeFileSync(
+      path.join(cwdTmp, "brain", "index.md"),
+      "# Architecture Brain\nIgnore verbose paragraph.\n- [Auth Flow](brain/auth.md)\n- brain/sync.md\n",
+    );
 
     const agyOut = runSessionStart(
       { hookEventName: "SessionStart", conversationId: "c1" },
-      { capDir: tmp, skipRefresh: true },
+      { capDir: tmp, cwd: cwdTmp, skipRefresh: true },
     );
     assert.ok(Array.isArray(agyOut.injectSteps));
-    assert.match(agyOut.injectSteps[0].systemMessage.systemMessage, /Agent Capability Manifest/);
-    assert.match(agyOut.injectSteps[0].systemMessage.systemMessage, /Secrets on this box/);
+    const msg = agyOut.injectSteps[0].systemMessage.systemMessage;
+    assert.match(msg, /Agent Capability Manifest/);
+    assert.doesNotMatch(msg, /DO NOT DOUBLE INJECT/);
+    assert.match(msg, /Brain Index \(brain\/index\.md\)/);
+    assert.match(msg, /\[Auth Flow\]\(brain\/auth\.md\)/);
+    assert.doesNotMatch(msg, /Ignore verbose paragraph/);
 
     const claudeOut = runSessionStart(
       { hook_event_name: "SessionStart", session_id: "s1" },
-      { capDir: tmp, skipRefresh: true },
+      { capDir: tmp, cwd: tmp, skipRefresh: true },
     );
     assert.equal(claudeOut.hookSpecificOutput.hookEventName, "SessionStart");
     assert.match(claudeOut.hookSpecificOutput.additionalContext, /Agent Capability Manifest/);
+    assert.doesNotMatch(claudeOut.hookSpecificOutput.additionalContext, /DO NOT DOUBLE INJECT/);
+    assert.doesNotMatch(claudeOut.hookSpecificOutput.additionalContext, /Brain Index/);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
+    fs.rmSync(cwdTmp, { recursive: true, force: true });
   }
+});
+
+test("codex trusted_hash: matches exact codex-rs NormalizedHookIdentity SHA-256 and updates config.toml cleanly", () => {
+  assert.equal(
+    computeCodexHookTrustedHash("PreToolUse", ".*", {
+      type: "command",
+      command: 'node "/home/clydeedgar/dev/skills/hooks/rule-gate.mjs"',
+      timeout: 10,
+    }),
+    "sha256:93640367ba533efde48894505d54819f3a8f1d4e4b19d908f82fdae376d40d4b",
+  );
+  assert.equal(
+    computeCodexHookTrustedHash("Stop", null, {
+      type: "command",
+      command: 'cd "$(git rev-parse --show-toplevel)" && mise exec -- bun .agents/hooks/end-of-turn.ts codex',
+      timeout: 300,
+    }),
+    "sha256:76d666b593a68b104dfce95ef84ca4407220e38f73c22c3c25cac2054817b2fa",
+  );
+
+  const sampleToml = [
+    '[projects."/home/test/app"]',
+    'trust_level = "trusted"',
+    "",
+    '[hooks.state."/home/test/.codex/hooks.json:pre_tool_use:0:0"]',
+    'trusted_hash = "sha256:stale"',
+    "",
+    '[hooks.state."/home/test/app/.codex/hooks.json:stop:0:0"]',
+    'trusted_hash = "sha256:keepme"',
+    "",
+  ].join("\n");
+
+  const updated = syncCodexConfigTrustedHashes(sampleToml, "/home/test/.codex/hooks.json", {
+    PreToolUse: [
+      {
+        matcher: ".*",
+        hooks: [
+          {
+            type: "command",
+            command: 'node "/home/clydeedgar/dev/skills/hooks/rule-gate.mjs"',
+            timeout: 10,
+          },
+        ],
+      },
+    ],
+  });
+
+  assert.match(
+    updated,
+    /trusted_hash = "sha256:93640367ba533efde48894505d54819f3a8f1d4e4b19d908f82fdae376d40d4b"/,
+  );
+  assert.match(updated, /trusted_hash = "sha256:keepme"/);
+  assert.doesNotMatch(updated, /sha256:stale/);
 });

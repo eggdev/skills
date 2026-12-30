@@ -370,6 +370,33 @@ function filterAlreadyFired(violations, sessionId) {
   return fresh;
 }
 
+function suppressionRootCauseHint(text) {
+  const src = String(text ?? "");
+  const unlinkedLine = src
+    .split(/\r?\n/)
+    .find(
+      (line) =>
+        !line.includes("https://") &&
+        /@ts-nocheck\b|@ts-ignore\b|\bbiome-ignore\b|\boxlint-disable(?:-next-line|-line)?\b|\/\*\s*eslint-disable\b/.test(
+          line,
+        ),
+    );
+  if (!unlinkedLine) return "";
+  if (/@ts-nocheck\b/.test(unlinkedLine)) {
+    return "\n\nRoot-cause fix for `@ts-nocheck`: remove the file-wide blanket mute and type-check each failing expression (decode external data with Schema/type guards or fix the declaration types).";
+  }
+  if (/@ts-ignore\b/.test(unlinkedLine)) {
+    return "\n\nRoot-cause fix for `@ts-ignore`: fix the incompatible type or narrow `unknown`/nullable values explicitly instead of masking the compiler error (or cite an upstream TypeScript bug `https://...` URL on the line).";
+  }
+  if (/\bbiome-ignore\b/.test(unlinkedLine)) {
+    return "\n\nRoot-cause fix for `biome-ignore`: rewrite the flagged expression to satisfy the Biome rule directly, or attach the external `https://...` issue/spec URL on the suppression line.";
+  }
+  if (/\boxlint-disable/.test(unlinkedLine)) {
+    return "\n\nRoot-cause fix for `oxlint-disable`: fix the underlying Oxlint violation (replace `any`, unused bindings, or unsafe casts) or cite an external `https://...` issue/spec URL on the line.";
+  }
+  return "\n\nRoot-cause fix for file-wide `eslint-disable`: remove the blanket file mute and fix the reported rule violation at its call site.";
+}
+
 function formatReason(violations, phase) {
   const parts = violations.map(({ rule, target }) => {
     const where = target.filePath ? ` in ${target.filePath}` : "";
@@ -377,7 +404,11 @@ function formatReason(violations, phase) {
       phase === "PreToolUse"
         ? `Blocked by rule "${rule.name}"${where}. Rewrite the change so it complies; do not attempt to bypass the rule.`
         : `Rule "${rule.name}" flagged this change${where}. Address it now if the flag is correct; if it is a false positive, say why and continue.`;
-    return `${head}\n\n${rule.body}`;
+    const hint =
+      phase === "PreToolUse" && rule.name === "no-unlinked-suppressions"
+        ? suppressionRootCauseHint(target.text)
+        : "";
+    return `${head}\n\n${rule.body}${hint}`;
   });
   return parts.join("\n\n---\n\n");
 }
