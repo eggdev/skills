@@ -137,7 +137,7 @@ Grouped into the 6 evaluation lanes used by `emil-laws-of-ux`. Every entry co-lo
 
 ### 10. Cognitive Load
 - **Source:** `https://lawsofux.com/cognitive-load/` | Category: Psychology | Tags: psychology, cognitive load, attention, memory
-- **Origin:** John Sweller (1988, *Cognitive Load Theory, Learning Difficulty, and Instructional Design*).
+- **Origin:** John Sweller (1988, "Cognitive load during problem solving: Effects on learning"; 1994, "Cognitive Load Theory, Learning Difficulty, and Instructional Design").
 - **Definition & Why:** Total mental resources required to understand and operate an interface. Distinguish **intrinsic load** (effort inherent to the user's real goal) from **extraneous load** (distracting, unclear, or gratuitous UI that wastes finite capacity).
 - **Takeaways:**
   - Exceeding working capacity causes missed details, slower tasks, and abandonment.
@@ -165,7 +165,7 @@ Grouped into the 6 evaluation lanes used by `emil-laws-of-ux`. Every entry co-lo
 ### 12. Miller's Law
 - **Source:** `https://lawsofux.com/millers-law/` | Category: Theory | Tags: usability, cognitive load, memory
 - **Origin:** George A. Miller (1956, *The Magical Number Seven, Plus or Minus Two*). Note Nelson Cowan's later work refining pure unchunked memory closer to ~4 items.
-- **Definition & Why:** Working memory holds ~7 (+/- 2) unchunked items at once; real capacity varies by domain expertise and situational context.
+- **Definition & Why:** Immediate memory holds ~7 (+/- 2) chunks of information (refined to ~4 chunks in Nelson Cowan's 2001 research), while absolute judgment of unidimensional stimuli caps near ~7 levels; chunking packs richer information into each chunk.
 - **Takeaways:**
   - **Do NOT use "7" to cap navigation menus or strip needed functionality.** (Explicit anti-cargo-cult warning reinforced in `The Psychology of Design`, 2018.)
   - Organize complex or dense content into scannable chunks instead of flat long runs.

@@ -149,20 +149,58 @@ test("installAllGlobal installs every discovered skill across all global harness
   }
 });
 
+function validateSkillFrontmatter(raw, expectedName) {
+  const match = raw.match(/^---\n([\s\S]*?)\n---/);
+  assert.ok(match, `${expectedName}: missing YAML frontmatter block`);
+  const header = match[1];
+  assert.ok(
+    !/^description:\s*[>|][+-]?\s*$/m.test(header),
+    `${expectedName}: description must not use a YAML block scalar (> or |)`,
+  );
+  assert.ok(
+    !/^description:.*\n[ \t]+\S/m.test(header),
+    `${expectedName}: description must not wrap onto indented continuation lines`,
+  );
+  const { meta } = parseFrontmatter(raw);
+  assert.equal(meta.name, expectedName, `${expectedName}: frontmatter name must match directory`);
+  assert.ok(
+    typeof meta.description === "string" &&
+      meta.description.length > 0 &&
+      meta.description.length <= 180 &&
+      !meta.description.includes("\n"),
+    `${expectedName}: description must be a single line of 1..180 chars (got ${String(meta.description).length})`,
+  );
+}
+
 test("every checked-in skill has a matching name and single-line description <= 180 chars", () => {
   const repoSkillsDir = path.join(path.dirname(import.meta.dirname), "skills");
   const skills = discoverSkills(repoSkillsDir);
   assert.ok(skills.length > 0, "expected at least one checked-in skill");
   for (const skill of skills) {
     const raw = fs.readFileSync(path.join(skill.dir, "SKILL.md"), "utf8");
-    const { meta } = parseFrontmatter(raw);
-    assert.equal(meta.name, skill.name, `${skill.name}: frontmatter name must match directory`);
-    assert.ok(
-      typeof meta.description === "string" &&
-        meta.description.length > 0 &&
-        meta.description.length <= 180 &&
-        !meta.description.includes("\n"),
-      `${skill.name}: description must be a single line of 1..180 chars (got ${String(meta.description).length})`,
-    );
+    validateSkillFrontmatter(raw, skill.name);
   }
+});
+
+test("validateSkillFrontmatter rejects block scalars, wrapped lines, overlong descriptions, and name mismatches", () => {
+  assert.throws(
+    () => validateSkillFrontmatter("---\nname: demo\ndescription: >\n  folded multiline text\n---\n", "demo"),
+    /block scalar/,
+  );
+  assert.throws(
+    () => validateSkillFrontmatter("---\nname: demo\ndescription: |\n  literal multiline text\n---\n", "demo"),
+    /block scalar/,
+  );
+  assert.throws(
+    () => validateSkillFrontmatter("---\nname: demo\ndescription: first line\n  continuation line\n---\n", "demo"),
+    /continuation lines/,
+  );
+  assert.throws(
+    () => validateSkillFrontmatter(`---\nname: demo\ndescription: "${"a".repeat(181)}"\n---\n`, "demo"),
+    /1\.\.180 chars/,
+  );
+  assert.throws(
+    () => validateSkillFrontmatter("---\nname: wrong\ndescription: ok\n---\n", "demo"),
+    /must match directory/,
+  );
 });

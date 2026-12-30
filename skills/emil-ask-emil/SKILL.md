@@ -52,7 +52,7 @@ Load only the file matching the problem in front of you:
 
 - **Layout wrong vs unfinished:** structure/hierarchy wrong -> `/emil-design-foundations`; structure right, details rough -> `/emil-ui-polish`.
 - **Fix vs judge:** fix defects on a component -> `/emil-ui-polish`; critique a diff -> `/emil-ui-review`; pre-launch whole-app fix sweep -> `/emil-prep-for-prod`.
-- **Static review vs live adversarial user:** diff craft critique -> `/emil-ui-review`; mechanical ship sweep -> `/emil-prep-for-prod`; worst-case field strings -> [references/emil-break-ui.md](references/emil-break-ui.md); live adversarial journey against all 30 psychology laws -> `/emil-laws-of-ux`.
+- **Synthetic data vs live adversarial user:** worst-case field values behind a dev toggle -> [references/emil-break-ui.md](references/emil-break-ui.md); live impatient-user journey graded against all 30 psychology laws -> `/emil-laws-of-ux`.
 - **Curve vs response feel:** easing/duration/spring -> [references/emil-animate.md](references/emil-animate.md); delay/threshold/hover-intent -> [references/emil-interaction-details.md](references/emil-interaction-details.md).
 - **Phone bug vs accessibility lock-out:** keyboard/ARIA/44px hit areas -> `/emil-touch-and-accessibility`; viewport chrome/overscroll/sticky hover -> [references/emil-mobile-native.md](references/emil-mobile-native.md).
 - **Slow vs jumpy:** dropped frames/load latency -> [references/emil-performance.md](references/emil-performance.md); content shifting unexpectedly -> `/emil-fix-layout-shift`.

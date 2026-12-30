@@ -21,7 +21,7 @@ Play an active user governed by Carroll & Rosson's *Paradox of the Active User*:
 
 1. **Live runtime demo first.** Drive the running app with `agent-browser`, Playwright, or `simlock` at **desktop `1440x900`** (fine pointer + keyboard) and **mobile `390x844`** (coarse touch). If no runtime is reachable, mark unrun surfaces `UNVERIFIED (static-only)` and withhold any latency or flow-compliance claim.
 2. **Production safety (one-way-door guard).** On production origins, run strictly **read-only, non-mutating** journeys: zero live payments, zero spam sign-ups, zero destructive writes. Run mutating sign-up, checkout, and delete flows against `dev`, preview, or isolated local stacks with disposable cleanup.
-3. **All 6 lanes, all 30 laws.** Load [references/laws-catalog.md](references/laws-catalog.md) and [references/adversarial-probes.md](references/adversarial-probes.md) on every run. Account for every lane and every law explicitly instead of sampling three favorites.
+3. **All 6 lanes, all 30 laws (unless `lane <1-6>`).** Load [references/laws-catalog.md](references/laws-catalog.md) and [references/adversarial-probes.md](references/adversarial-probes.md) on every run. Default runs score every lane and all 30 laws explicitly; `lane <1-6>` audits every law in the selected lane(s), marks unselected lanes `SKIPPED (lane-scoped)`, and still escalates any cross-lane `BLOCKER` encountered.
 4. **Evidence on every finding.** Cite the violated Law(s), measured evidence (`ms`, `px`, option count, spacing ratio, recall gap, or screenshot), exact route + DOM locator (plus `file:line` when repo source is available), and a concrete positive fix.
 5. **Respect justified novelty and ADRs.** Per Yablonski's *Familiar vs Novel*, breaking convention (*Jakob's Law*) passes when differentiation, intent-based AI interaction, or exploratory storytelling is the goal and usability holds. Leave settled project ADRs intact.
 6. **Ethical UX floor.** Classify deceptive defaults, hidden pricing or cancel friction, manufactured urgency, or ad-disguised traps that exploit *Cognitive Bias* as `BLOCKER`s.
@@ -46,7 +46,7 @@ Load [references/adversarial-probes.md](references/adversarial-probes.md). Execu
 3. Run the Postel messy-input matrix (`"  Austin  "`, `"$1,250,000"`, mixed case/diacritics, double-click submit) and test Back/Forward + reload to prove *Working Memory* state persistence.
 4. Capture screenshots at **entry**, **worst friction point**, **value peak**, and **journey end**.
 
-**Completion criterion:** Every scoped journey ran at both `1440x900` and `390x844` with probe JSON, messy-input outcomes, latency timings, and Entry/Friction/Peak/End screenshots saved.
+**Completion criterion:** If a runtime is reachable, every scoped journey ran at both `1440x900` and `390x844` with probe JSON, messy-input outcomes, latency timings, and Entry/Friction/Peak/End screenshots saved. If no runtime is reachable (Hard Rule 1), skip live driving, inspect markup/source statically, and record `UNVERIFIED (static-only)` for runtime-only measurements before proceeding.
 
 ### Step 3 - Score All 6 UX Psychology Lanes (30 Laws)
 
@@ -61,7 +61,7 @@ Load [references/laws-catalog.md](references/laws-catalog.md) and evaluate every
 | **5. Mental Models & Input Resilience** | `Jakob's Law`, `Mental Model`, `Paradox of the Active User`, `Postel's Law` | Familiar controls unless novelty is justified; zero blocking product tours (use contextual tooltips/progressive reveal); trim/normalize human formatting |
 | **6. Journey Arc, Biases & Ethics** | `Peak-End Rule`, `Goal-Gradient Effect`, `Zeigarnik Effect`, `Serial Position Effect`, `Cognitive Bias` | Clear peak + reassuring end; wait states show progress + explanation; actionable 404/error recovery; key nav actions at start/end; zero dark patterns |
 
-**Completion criterion:** All 6 lanes and all 30 laws have an explicit `PASS`, `FAIL`, `N/A (reason)`, or `UNVERIFIED` status backed by Step 2 evidence.
+**Completion criterion:** For default runs, all 6 lanes and all 30 laws carry an explicit `PASS`, `FAIL`, `N/A (reason)`, or `UNVERIFIED (static-only)` status. For `lane <1-6>`, every law in the selected lane(s) carries one of those statuses and unselected lanes are marked `SKIPPED (lane-scoped)`.
 
 ### Step 4 - Triage Severity & Trace Root Cause
 
@@ -72,12 +72,16 @@ Walk this decision tree top-down for every failure and stop at the first yes:
 
 Deduplicate repeated symptoms under one root cause. When repo source is accessible, open the owning file and cite exact `file:line`.
 
-**Completion criterion:** Every finding is verified against live evidence, deduplicated by root cause, assigned a severity, and paired with `file:line` (when in-repo) plus a concrete fix.
+**Completion criterion:** Every finding is backed by live evidence (or source markup with `UNVERIFIED (static-only)` noted when no runtime is reachable), deduplicated by root cause, assigned a severity, and paired with `file:line` (when in-repo) plus a concrete fix.
 
 ### Step 5 - Report Verdict & Repeatable Spec (or Fix on `+ fix`)
 
 Emit five sections in order:
-1. **Verdict:** `Spick-and-Span` (0 blockers, <= 2 polish items), `Friction-Heavy` (0 blockers, open friction), or `Hostile` (`>= 1` blocker).
+1. **Verdict:**
+   - `Hostile`: `>= 1` `BLOCKER`
+   - `Friction-Heavy`: `0` `BLOCKER`s and `>= 1` `FRICTION`
+   - `Needs-Polish`: `0` `BLOCKER`s, `0` `FRICTION`, and `>= 3` `POLISH`
+   - `Spick-and-Span`: `0` `BLOCKER`s, `0` `FRICTION`, and `<= 2` `POLISH`
 2. **6-Lane Scorecard:** Every lane with pass/fail/unverified counts covering all 30 laws.
 3. **Ranked Findings Table:** `Severity | Law(s) | Route / file:line | Observed Failure & Metric | Concrete Fix`.
 4. **Journey Peak-End Arc:** `Entry -> Worst Friction -> Value Peak -> End` with screenshot paths for desktop and mobile.
@@ -94,6 +98,6 @@ When invoked with `+ fix`, apply root-cause fixes after Step 4 (respecting hard 
 | `bare` | Full Steps 1-5 read-only/prod-safe live demo across core Pareto journeys |
 | `<url or route>` | Scope Steps 1-5 to the specified URL/route and its adjacent goal arc |
 | `prod-safe` | Enforce strictly non-mutating browsing on production origins (zero writes/payments) |
-| `lane <1-6>` | Deep audit of one named UX psychology lane while noting cross-lane blockers |
+| `lane <1-6>` | Deep audit of the selected UX psychology lane(s); mark others `SKIPPED (lane-scoped)` and still report cross-lane blockers |
 | `+ fix` | Run Steps 1-4, fix verified root causes in source, and re-run Step 2 probes live |
 | `schedule` | Output a recurring `/schedule` or CI cron recipe with scorecard diffing rules |

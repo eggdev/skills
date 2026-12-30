@@ -45,17 +45,30 @@ Run each scoped journey through all three lenses so aesthetic polish never masks
 Inject this self-contained function via Playwright `page.evaluate(runLawsOfUxProbe)` or `agent-browser eval` on every audited step at both `1440x900` and `390x844`. Treat numeric hits as triage signals to confirm visually in the screenshot, never blind pass/fail decrees.
 
 ```js
-() => {
+async () => {
   const vw = window.innerWidth;
   const vh = window.innerHeight;
   const coarse = vw <= 480 || window.matchMedia('(pointer: coarse)').matches;
   const minTarget = coarse ? 44 : 24;
 
   const isVisible = (el) => {
-    const style = window.getComputedStyle(el);
-    if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) return false;
-    const rect = el.getBoundingClientRect();
-    return rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.right > 0 && rect.top < vh && rect.left < vw;
+    const r = el.getBoundingClientRect();
+    if (!(r.width > 0 && r.height > 0 && r.bottom > 0 && r.right > 0 && r.top < vh && r.left < vw)) {
+      return false;
+    }
+    for (let cur = el; cur; cur = cur.parentElement) {
+      if (cur.hidden || cur.inert || cur.getAttribute('aria-hidden') === 'true') return false;
+      const style = window.getComputedStyle(cur);
+      if (
+        style.display === 'none' ||
+        style.visibility === 'hidden' ||
+        style.contentVisibility === 'hidden' ||
+        Number(style.opacity) === 0
+      ) {
+        return false;
+      }
+    }
+    return true;
   };
 
   const labelOf = (el) =>
@@ -64,27 +77,68 @@ Inject this self-contained function via Playwright `page.evaluate(runLawsOfUxPro
       .trim()
       .slice(0, 48);
 
+  const colorCanvas = document.createElement('canvas');
+  colorCanvas.width = 1;
+  colorCanvas.height = 1;
+  const colorCtx = colorCanvas.getContext('2d', { willReadFrequently: true });
+  const parseRgba = (value) => {
+    if (!colorCtx || !value || value === 'transparent') return [0, 0, 0, 0];
+    colorCtx.clearRect(0, 0, 1, 1);
+    colorCtx.fillStyle = 'rgba(0, 0, 0, 0)';
+    colorCtx.fillStyle = value;
+    colorCtx.fillRect(0, 0, 1, 1);
+    const [r, g, b, a] = colorCtx.getImageData(0, 0, 1, 1).data;
+    return [r, g, b, a / 255];
+  };
+  const relativeLuminance = ([r, g, b]) => {
+    const ch = (c) => {
+      const s = c / 255;
+      return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+    };
+    return 0.2126 * ch(r) + 0.7152 * ch(g) + 0.0722 * ch(b);
+  };
+  const effectiveSurfaceRgba = (el) => {
+    for (let cur = el.parentElement; cur; cur = cur.parentElement) {
+      const rgba = parseRgba(window.getComputedStyle(cur).backgroundColor);
+      if (rgba[3] >= 0.85) return rgba;
+    }
+    return [255, 255, 255, 1];
+  };
+
   const interactive = [...document.querySelectorAll('a[href], button, input, select, textarea, [role="button"], [role="tab"], [role="menuitem"], [role="checkbox"], [role="switch"]')]
     .filter((el) => isVisible(el) && !el.hasAttribute('disabled') && el.getAttribute('aria-disabled') !== 'true');
 
   const rects = interactive.map((el) => ({ el, r: el.getBoundingClientRect(), label: labelOf(el) }));
 
-  // Lane 1: Fitts's Law (target size + adjacent spacing + focus-to-CTA distance)
+  // Lane 1: Fitts's Law (target size + adjacent/touching spacing + focus-to-CTA distance)
   const smallTargets = rects
     .filter(({ r }) => r.width < minTarget || r.height < minTarget)
     .map(({ r, label }) => ({ label, w: Math.round(r.width), h: Math.round(r.height), min: minTarget }));
 
   const crowdedPairs = [];
+  const seenPairs = new Set();
   for (let i = 0; i < rects.length; i += 1) {
     for (let j = i + 1; j < rects.length; j += 1) {
+      if (rects[i].el.contains(rects[j].el) || rects[j].el.contains(rects[i].el)) continue;
       const a = rects[i].r;
       const b = rects[j].r;
-      const dx = Math.max(0, b.left - a.right, a.left - b.right);
-      const dy = Math.max(0, b.top - a.bottom, a.top - b.bottom);
-      if (dy === 0 && dx > 0 && dx < 8) {
-        crowdedPairs.push({ a: rects[i].label, b: rects[j].label, gapPx: Math.round(dx) });
-      } else if (dx === 0 && dy > 0 && dy < 8) {
-        crowdedPairs.push({ a: rects[i].label, b: rects[j].label, gapPx: Math.round(dy) });
+      const vOverlap = Math.min(a.bottom, b.bottom) > Math.max(a.top, b.top);
+      const hOverlap = Math.min(a.right, b.right) > Math.max(a.left, b.left);
+      let gapPx = null;
+      if (vOverlap) {
+        const dx = Math.max(0, b.left - a.right, a.left - b.right);
+        if (dx < 8) gapPx = Math.round(dx);
+      }
+      if (hOverlap) {
+        const dy = Math.max(0, b.top - a.bottom, a.top - b.bottom);
+        if (dy < 8) gapPx = gapPx === null ? Math.round(dy) : Math.min(gapPx, Math.round(dy));
+      }
+      if (gapPx !== null) {
+        const key = `${i}:${j}`;
+        if (!seenPairs.has(key)) {
+          seenPairs.add(key);
+          crowdedPairs.push({ a: rects[i].label, b: rects[j].label, gapPx });
+        }
       }
     }
   }
@@ -93,8 +147,11 @@ Inject this self-contained function via Playwright `page.evaluate(runLawsOfUxPro
   const focusedEl = document.activeElement instanceof HTMLElement && isVisible(document.activeElement)
     ? document.activeElement
     : null;
-  const primarySubmit = document.querySelector('button[type="submit"], input[type="submit"]');
-  const focusToSubmitPx = focusedEl && primarySubmit && isVisible(primarySubmit)
+  const isSubmitControl = (el) =>
+    (el instanceof HTMLButtonElement || el instanceof HTMLInputElement) && el.type === 'submit' && isVisible(el);
+  const submitScope = focusedEl && focusedEl.closest('form') ? focusedEl.closest('form') : document;
+  const primarySubmit = [...submitScope.querySelectorAll('button, input')].find(isSubmitControl) || null;
+  const focusToSubmitPx = focusedEl && primarySubmit
     ? (() => {
         const fc = centerOf(focusedEl.getBoundingClientRect());
         const sc = centerOf(primarySubmit.getBoundingClientRect());
@@ -134,35 +191,68 @@ Inject this self-contained function via Playwright `page.evaluate(runLawsOfUxPro
     .filter((el) => el.querySelector('svg') && !(el.textContent || '').trim())
     .map((el) => ({ label: el.getAttribute('aria-label') || '(NO ARIA LABEL)' }));
 
-  // Lane 4: Gestalt Proximity (label-to-input vs input-to-next-label)
+  // Lane 4: Gestalt Proximity across wrapper-per-field, label[for], wrapping label, and aria-labelledby
+  const labelPairs = [];
+  const pairedControls = new Set();
+  const addPair = (labelEl, controlEl) => {
+    if (!labelEl || !controlEl || pairedControls.has(controlEl)) return;
+    if (!isVisible(labelEl) || !isVisible(controlEl)) return;
+    const lr = labelEl.getBoundingClientRect();
+    const tr = controlEl.getBoundingClientRect();
+    const hOverlap = Math.min(lr.right, tr.right) > Math.max(lr.left, tr.left);
+    const stacked = hOverlap && (tr.top >= lr.bottom - 2 || lr.top >= tr.bottom - 2);
+    if (!stacked) return;
+    pairedControls.add(controlEl);
+    labelPairs.push({
+      container: controlEl.closest('form, fieldset, [role="form"]') || document.body,
+      label: labelOf(labelEl),
+      groupTop: Math.min(lr.top, tr.top),
+      groupBottom: Math.max(lr.bottom, tr.bottom),
+      intraGap: Math.max(0, tr.top - lr.bottom, lr.top - tr.bottom),
+    });
+  };
+  for (const label of document.querySelectorAll('label')) {
+    const forId = label.getAttribute('for');
+    if (forId) {
+      addPair(label, document.getElementById(forId));
+    } else {
+      addPair(label, label.querySelector('input, select, textarea'));
+    }
+  }
+  for (const control of document.querySelectorAll('[aria-labelledby]')) {
+    const ids = (control.getAttribute('aria-labelledby') || '').trim().split(/\s+/).filter(Boolean);
+    if (ids.length > 0) addPair(document.getElementById(ids[0]), control);
+  }
+  const byContainer = new Map();
+  for (const pair of labelPairs) {
+    const bucket = byContainer.get(pair.container) || [];
+    bucket.push(pair);
+    byContainer.set(pair.container, bucket);
+  }
   const proximityViolations = [];
-  for (const label of document.querySelectorAll('label[for]')) {
-    if (!isVisible(label)) continue;
-    const target = document.getElementById(label.getAttribute('for'));
-    if (!target || !isVisible(target)) continue;
-    const lr = label.getBoundingClientRect();
-    const tr = target.getBoundingClientRect();
-    const labelGap = Math.max(0, tr.top - lr.bottom);
-    const prev = label.previousElementSibling;
-    if (prev && isVisible(prev)) {
-      const pr = prev.getBoundingClientRect();
-      const prevGap = Math.max(0, lr.top - pr.bottom);
-      if (prevGap > 0 && labelGap >= prevGap * 0.75) {
-        proximityViolations.push({ label: labelOf(label), labelGap: Math.round(labelGap), prevGap: Math.round(prevGap) });
+  for (const bucket of byContainer.values()) {
+    bucket.sort((a, b) => a.groupTop - b.groupTop);
+    for (let i = 1; i < bucket.length; i += 1) {
+      const prev = bucket[i - 1];
+      const curr = bucket[i];
+      const interGap = curr.groupTop - prev.groupBottom;
+      if (interGap > 0 && curr.intraGap >= interGap * 0.75) {
+        proximityViolations.push({ label: curr.label, labelGap: Math.round(curr.intraGap), prevGap: Math.round(interGap) });
       }
     }
   }
 
-  // Lane 4: Von Restorff (multiple strong solid-filled buttons competing in one viewport)
+  // Lane 4: Von Restorff (high-emphasis solid buttons, normalizing rgb/hsl/oklch/display-p3 via canvas)
   const solidButtons = rects.filter(({ el }) => {
     if (el.tagName !== 'BUTTON' && el.getAttribute('role') !== 'button') return false;
-    const bg = window.getComputedStyle(el).backgroundColor;
-    const m = bg.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)/);
-    if (!m) return false;
-    const [_, r, g, b, a = '1'] = m;
-    if (Number(a) < 0.85) return false;
-    const sat = Math.max(+r, +g, +b) - Math.min(+r, +g, +b);
-    return sat > 45;
+    const rgba = parseRgba(window.getComputedStyle(el).backgroundColor);
+    if (rgba[3] < 0.85) return false;
+    const [r, g, b] = rgba;
+    const sat = Math.max(r, g, b) - Math.min(r, g, b);
+    if (sat > 45) return true;
+    const btnLum = relativeLuminance(rgba);
+    const surfaceLum = relativeLuminance(effectiveSurfaceRgba(el));
+    return Math.abs(btnLum - surfaceLum) > 0.45;
   }).map(({ label, r }) => ({ label, y: Math.round(r.top) }));
 
   // Lane 4/6: Selective Attention & Motion distractions
@@ -170,9 +260,51 @@ Inject this self-contained function via Playwright `page.evaluate(runLawsOfUxPro
     .getAnimations()
     .filter((a) => a.playState === 'running' && a.effect?.getComputedTiming().iterations === Infinity).length;
 
+  // CLS via buffered PerformanceObserver using Web Vitals session windows
+  const cls = await new Promise((resolve) => {
+    if (typeof PerformanceObserver === 'undefined') {
+      resolve(0);
+      return;
+    }
+    const entries = [];
+    let finished = false;
+    const obs = new PerformanceObserver((list) => {
+      entries.push(...list.getEntries());
+    });
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      entries.push(...obs.takeRecords());
+      obs.disconnect();
+      const valid = entries
+        .filter((e) => !e.hadRecentInput)
+        .sort((a, b) => a.startTime - b.startTime);
+      let maxWindow = 0;
+      let windowValue = 0;
+      let windowStart = 0;
+      let prevStart = 0;
+      for (const e of valid) {
+        if (windowValue > 0 && e.startTime - prevStart <= 1000 && e.startTime - windowStart <= 5000) {
+          windowValue += e.value;
+        } else {
+          windowValue = e.value;
+          windowStart = e.startTime;
+        }
+        prevStart = e.startTime;
+        if (windowValue > maxWindow) maxWindow = windowValue;
+      }
+      resolve(Number(maxWindow.toFixed(4)));
+    };
+    try {
+      obs.observe({ type: 'layout-shift', buffered: true });
+    } catch {
+      resolve(0);
+      return;
+    }
+    requestAnimationFrame(() => setTimeout(finish, 0));
+  });
+
   const headingCount = document.querySelectorAll('h1').length;
-  const clsEntries = performance.getEntriesByType?.('layout-shift') || [];
-  const cls = Number(clsEntries.filter((e) => !e.hadRecentInput).reduce((s, e) => s + e.value, 0).toFixed(4));
   const horizontalOverflow = document.documentElement.scrollWidth > vw + 1;
 
   return {
@@ -193,14 +325,20 @@ Inject this self-contained function via Playwright `page.evaluate(runLawsOfUxPro
 
 ### Doherty Latency Helper (`< 400ms` Action-to-Feedback)
 
-Measure real user-perceived response time from pointer click or submit until the DOM shows feedback (optimistic update, `aria-busy="true"`, skeleton, dialog, toast, or URL change):
+Measure real user-perceived response time after the trigger is already visible (so pre-click wait time is excluded), asserting that `feedbackPredicate` transitions from `false` before the click to `true` after it (never matching pre-existing text like `"Idle"` or throwing on a hidden earlier node):
 
 ```js
-async function measureDohertyFeedback(page, action, feedbackSelector) {
-  const start = Date.now();
-  await action();
-  await page.locator(feedbackSelector).first().waitFor({ state: 'visible', timeout: 5000 });
-  const ms = Date.now() - start;
+async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, arg) {
+  await triggerLocator.waitFor({ state: 'visible' });
+  const alreadyTrue = await page.evaluate(feedbackPredicate, arg);
+  if (alreadyTrue) {
+    throw new Error('feedbackPredicate was already true before action; check for a distinct post-action state');
+  }
+  const t0 = await page.evaluate(() => performance.now());
+  await triggerLocator.click();
+  await page.waitForFunction(feedbackPredicate, arg, { polling: 'raf', timeout: 5000 });
+  const t1 = await page.evaluate(() => performance.now());
+  const ms = Math.round(t1 - t0);
   return { ms, pass: ms <= 400 };
 }
 ```
