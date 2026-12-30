@@ -77,6 +77,15 @@ async () => {
       /\b(transform|translate|rotate|scale|offset-path|perspective|filter|backdrop-filter|contain)\b/.test(style.willChange || '')
     );
   };
+  const OVERFLOW_IGNORED_DISPLAY = new Set([
+    'inline',
+    'table-row',
+    'table-row-group',
+    'table-header-group',
+    'table-footer-group',
+    'table-column',
+    'table-column-group',
+  ]);
   const clipRectToAncestors = (rect, startEl) => {
     let left = rect.left;
     let top = rect.top;
@@ -86,16 +95,19 @@ async () => {
     let pendingEl = null;
     for (let cur = startEl; cur && cur !== document.body && cur !== document.documentElement; cur = cur.parentElement) {
       const style = window.getComputedStyle(cur);
+      if (style.display === 'contents') continue;
       const cr = cur.getBoundingClientRect();
       const isCB = establishesContainingBlock(style, pendingPos, cur, pendingEl);
       if (isCB) {
-        if (style.overflowX !== 'visible') {
-          left = Math.max(left, cr.left);
-          right = Math.min(right, cr.right);
-        }
-        if (style.overflowY !== 'visible') {
-          top = Math.max(top, cr.top);
-          bottom = Math.min(bottom, cr.bottom);
+        if (!OVERFLOW_IGNORED_DISPLAY.has(style.display)) {
+          if (style.overflowX !== 'visible') {
+            left = Math.max(left, cr.left);
+            right = Math.min(right, cr.right);
+          }
+          if (style.overflowY !== 'visible') {
+            top = Math.max(top, cr.top);
+            bottom = Math.min(bottom, cr.bottom);
+          }
         }
         pendingPos = style.position;
         pendingEl = cur;
@@ -212,27 +224,32 @@ async () => {
     return { left, top, right, bottom, width: right - left, height: bottom - top };
   };
 
-  const isVisible = (el) => {
+  const visibleRectOf = (el) => {
+    if (!el) return null;
     const r = el.getBoundingClientRect();
     if (!(r.width > 0 && r.height > 0 && r.bottom > 0 && r.right > 0 && r.top < vh && r.left < vw)) {
-      return false;
+      return null;
     }
     const selfStyle = window.getComputedStyle(el);
-    if (selfStyle.visibility !== 'visible') return false;
+    if (selfStyle.visibility !== 'visible') return null;
     for (let cur = el; cur; cur = cur.parentElement) {
-      if (cur.hidden || cur.inert || cur.getAttribute('aria-hidden') === 'true') return false;
+      if (cur.hidden || cur.inert || cur.getAttribute('aria-hidden') === 'true') return null;
       const style = cur === el ? selfStyle : window.getComputedStyle(cur);
       if (
         style.display === 'none' ||
         (cur !== el && style.contentVisibility === 'hidden') ||
         Number(style.opacity) === 0
       ) {
-        return false;
+        return null;
       }
     }
     const clipped = clipRectToAncestors(r, el);
-    return Boolean(clipped && clipped.right > 0 && clipped.bottom > 0 && clipped.left < vw && clipped.top < vh);
+    if (!clipped || !(clipped.right > 0 && clipped.bottom > 0 && clipped.left < vw && clipped.top < vh)) {
+      return null;
+    }
+    return clipped;
   };
+  const isVisible = (el) => visibleRectOf(el) !== null;
 
   const isDisabledControl = (el) =>
     el.hasAttribute('disabled') ||
@@ -240,107 +257,123 @@ async () => {
     (typeof el.matches === 'function' && el.matches(':disabled')) ||
     el.getAttribute('aria-disabled') === 'true';
 
-  const resolveAriaLabelledBy = (el) => {
-    const ids = (el.getAttribute('aria-labelledby') || '').trim().split(/\s+/).filter(Boolean);
-    if (ids.length === 0) return '';
-    const parts = [];
-    for (const id of ids) {
-      const ref = document.getElementById(id);
-      if (!ref) continue;
-      const text = (
-        (ref !== el && ref.getAttribute('aria-label')) ||
-        ref.textContent ||
-        ref.getAttribute('alt') ||
-        ('value' in ref && typeof ref.value === 'string' ? ref.value : '')
-      ).replace(/\s+/g, ' ').trim();
-      if (text) parts.push(text);
-    }
-    return parts.join(' ').trim();
+  const isSelfOrCssHidden = (el) => {
+    if (el.hidden || el.getAttribute('aria-hidden') === 'true') return true;
+    const st = window.getComputedStyle(el);
+    return st.display === 'none' || st.visibility !== 'visible';
   };
 
-  const subtreeAccessibleText = (root) => {
-    const parts = [];
-    const visit = (node) => {
-      if (node.nodeType === Node.TEXT_NODE) {
-        const t = (node.nodeValue || '').replace(/\s+/g, ' ').trim();
-        if (t) parts.push(t);
-        return;
-      }
-      if (node.nodeType !== Node.ELEMENT_NODE) return;
-      const tag = node.tagName.toLowerCase();
-      if (tag === 'script' || tag === 'style' || node.hidden || node.getAttribute('aria-hidden') === 'true') return;
-      const st = window.getComputedStyle(node);
-      if (st.display === 'none') return;
-      if (tag === 'svg') {
-        if (st.visibility !== 'visible') return;
-        const svgLbl = resolveAriaLabelledBy(node) || (node.getAttribute('aria-label') || '').trim();
-        if (svgLbl) {
-          parts.push(svgLbl);
-          return;
+  const computeAccText = (node, { isRefRoot = false, allowHiddenSubtree = false, inLabelledBy = false, skipEl = null } = {}) => {
+    if (!node || node === skipEl) return '';
+    if (node.nodeType === Node.TEXT_NODE) {
+      return (node.nodeValue || '').replace(/\s+/g, ' ').trim();
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE) return '';
+    const tag = node.tagName.toLowerCase();
+    if (tag === 'script' || tag === 'style' || tag === 'noscript' || tag === 'template') return '';
+    if (!isRefRoot) {
+      if (node.getAttribute('aria-hidden') === 'true') return '';
+      if (!allowHiddenSubtree && isSelfOrCssHidden(node)) return '';
+    }
+    if (!inLabelledBy) {
+      const ids = (node.getAttribute('aria-labelledby') || '').trim().split(/\s+/).filter(Boolean);
+      if (ids.length > 0) {
+        const refParts = [];
+        for (const id of ids) {
+          const ref = document.getElementById(id);
+          if (!ref) continue;
+          const refText = computeAccText(ref, {
+            isRefRoot: true,
+            allowHiddenSubtree: isSelfOrCssHidden(ref),
+            inLabelledBy: true,
+            skipEl,
+          });
+          if (refText) refParts.push(refText);
         }
-        const titleEl = node.querySelector(':scope > title');
-        if (titleEl && (titleEl.textContent || '').trim()) {
-          parts.push(titleEl.textContent.replace(/\s+/g, ' ').trim());
-        }
-        return;
+        const combinedRefs = refParts.join(' ').replace(/\s+/g, ' ').trim();
+        if (combinedRefs) return combinedRefs;
       }
-      if (st.visibility !== 'visible') return;
-      const nestedLbl = resolveAriaLabelledBy(node) || (node.getAttribute('aria-label') || '').trim();
-      if (nestedLbl) {
-        parts.push(nestedLbl);
-        return;
+    }
+    const ariaLabel = (node.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
+    if (ariaLabel) return ariaLabel;
+    if (tag === 'svg') {
+      const titleEl = node.querySelector(':scope > title');
+      if (titleEl && titleEl.getAttribute('aria-hidden') !== 'true') {
+        const titleText = (titleEl.textContent || '').replace(/\s+/g, ' ').trim();
+        if (titleText) return titleText;
       }
-      if (tag === 'img') {
-        const alt = (node.getAttribute('alt') || '').trim();
-        if (alt) parts.push(alt);
-        return;
+      const svgParts = [];
+      for (const child of node.childNodes) {
+        const ct = computeAccText(child, { isRefRoot: false, allowHiddenSubtree, inLabelledBy, skipEl });
+        if (ct) svgParts.push(ct);
       }
-      for (const child of node.childNodes) visit(child);
-    };
-    for (const child of root.childNodes) visit(child);
-    return parts.join(' ').replace(/\s+/g, ' ').trim();
+      return svgParts.join(' ').replace(/\s+/g, ' ').trim();
+    }
+    if (tag === 'img' || tag === 'area') {
+      return (node.getAttribute('alt') || node.getAttribute('title') || '').replace(/\s+/g, ' ').trim();
+    }
+    if (node instanceof HTMLInputElement) {
+      if (node.type === 'image') {
+        return (node.getAttribute('alt') || node.getAttribute('title') || '').replace(/\s+/g, ' ').trim();
+      }
+      if (['button', 'submit', 'reset'].includes(node.type) || inLabelledBy) {
+        if (node.value.trim()) return node.value.replace(/\s+/g, ' ').trim();
+      }
+    }
+    if (node instanceof HTMLTextAreaElement && inLabelledBy && node.value.trim()) {
+      return node.value.replace(/\s+/g, ' ').trim();
+    }
+    if (node instanceof HTMLSelectElement && inLabelledBy) {
+      const selText = [...node.selectedOptions]
+        .map((o) => (o.textContent || '').replace(/\s+/g, ' ').trim())
+        .filter(Boolean)
+        .join(' ');
+      if (selText) return selText;
+    }
+    const childParts = [];
+    for (const child of node.childNodes) {
+      const ct = computeAccText(child, { isRefRoot: false, allowHiddenSubtree, inLabelledBy, skipEl });
+      if (ct) childParts.push(ct);
+    }
+    const combinedChildren = childParts.join(' ').replace(/\s+/g, ' ').trim();
+    if (combinedChildren) return combinedChildren;
+    return (node.getAttribute('title') || '').replace(/\s+/g, ' ').trim();
   };
 
   const accessibleNameOf = (el) => {
-    const labelledBy = resolveAriaLabelledBy(el);
-    if (labelledBy) return labelledBy;
+    const ids = (el.getAttribute('aria-labelledby') || '').trim().split(/\s+/).filter(Boolean);
+    if (ids.length > 0) {
+      const refParts = [];
+      for (const id of ids) {
+        const ref = document.getElementById(id);
+        if (!ref) continue;
+        const refText = computeAccText(ref, {
+          isRefRoot: true,
+          allowHiddenSubtree: isSelfOrCssHidden(ref),
+          inLabelledBy: true,
+        });
+        if (refText) refParts.push(refText);
+      }
+      const combinedRefs = refParts.join(' ').replace(/\s+/g, ' ').trim();
+      if (combinedRefs) return combinedRefs;
+    }
     const ariaLabel = (el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
     if (ariaLabel) return ariaLabel;
     if ('labels' in el && el.labels && el.labels.length > 0) {
       const labelParts = [];
       for (const lbl of el.labels) {
-        if (lbl.contains(el)) {
-          const clone = lbl.cloneNode(true);
-          const selfMatch = el.id ? clone.querySelector(`#${CSS.escape(el.id)}`) : null;
-          if (selfMatch) selfMatch.remove();
-          else {
-            const matches = clone.querySelectorAll(el.tagName);
-            const liveMatches = [...lbl.querySelectorAll(el.tagName)];
-            const idx = liveMatches.indexOf(el);
-            if (idx >= 0 && matches[idx]) matches[idx].remove();
-          }
-          const t = (clone.getAttribute('aria-label') || clone.textContent || '').replace(/\s+/g, ' ').trim();
-          if (t) labelParts.push(t);
-        } else {
-          const t = (lbl.getAttribute('aria-label') || lbl.textContent || '').replace(/\s+/g, ' ').trim();
-          if (t) labelParts.push(t);
-        }
+        const t = computeAccText(lbl, {
+          isRefRoot: true,
+          allowHiddenSubtree: isSelfOrCssHidden(lbl),
+          inLabelledBy: true,
+          skipEl: el,
+        });
+        if (t) labelParts.push(t);
       }
       const combined = labelParts.join(' ').trim();
       if (combined) return combined;
     }
-    if (el instanceof HTMLInputElement) {
-      if (el.type === 'image') {
-        const alt = (el.getAttribute('alt') || '').replace(/\s+/g, ' ').trim();
-        if (alt) return alt;
-      }
-      if (['button', 'submit', 'reset'].includes(el.type) && el.value.trim()) {
-        return el.value.replace(/\s+/g, ' ').trim();
-      }
-    }
-    const sub = subtreeAccessibleText(el);
-    if (sub) return sub;
-    return (el.getAttribute('title') || '').replace(/\s+/g, ' ').trim();
+    return computeAccText(el, { isRefRoot: true, allowHiddenSubtree: false, inLabelledBy: true });
   };
 
   const labelOf = (el) =>
@@ -371,7 +404,9 @@ async () => {
   };
   const effectiveSurfaceRgba = (el) => {
     for (let cur = el.parentElement; cur; cur = cur.parentElement) {
-      const rgba = parseRgba(window.getComputedStyle(cur).backgroundColor);
+      const style = window.getComputedStyle(cur);
+      if (style.display === 'contents') continue;
+      const rgba = parseRgba(style.backgroundColor);
       if (rgba[3] >= 0.85) return rgba;
     }
     return [255, 255, 255, 1];
@@ -395,10 +430,15 @@ async () => {
     return false;
   };
 
-  const interactive = [...document.querySelectorAll('a[href], button, input, select, textarea, [role="button"], [role="tab"], [role="menuitem"], [role="checkbox"], [role="switch"]')]
-    .filter((el) => isVisible(el) && !isDisabledControl(el));
-
-  const rects = interactive.map((el) => ({ el, r: el.getBoundingClientRect(), label: labelOf(el) }));
+  const interactive = [];
+  const rects = [];
+  for (const el of document.querySelectorAll('a[href], button, input, select, textarea, [role="button"], [role="tab"], [role="menuitem"], [role="checkbox"], [role="switch"]')) {
+    if (isDisabledControl(el)) continue;
+    const r = visibleRectOf(el);
+    if (!r) continue;
+    interactive.push(el);
+    rects.push({ el, r, label: labelOf(el) });
+  }
 
   // Lane 1: Fitts's Law (target size + adjacent/touching spacing + focus-to-CTA distance)
   const smallTargets = rects
@@ -455,8 +495,11 @@ async () => {
     ) || null;
   const focusToSubmitPx = focusedEl && primarySubmit
     ? (() => {
-        const fc = centerOf(focusedEl.getBoundingClientRect());
-        const sc = centerOf(primarySubmit.getBoundingClientRect());
+        const fr = visibleRectOf(focusedEl);
+        const sr = visibleRectOf(primarySubmit);
+        if (!fr || !sr) return null;
+        const fc = centerOf(fr);
+        const sc = centerOf(sr);
         return Math.round(Math.hypot(sc.x - fc.x, sc.y - fc.y));
       })()
     : null;
@@ -547,10 +590,10 @@ async () => {
   const pairedControls = new Set();
   const addPair = (labelEl, controlEl) => {
     if (!labelEl || !controlEl || pairedControls.has(controlEl)) return;
-    if (!isVisible(labelEl) || !isVisible(controlEl)) return;
+    const tr = visibleRectOf(controlEl);
+    if (!tr || !isVisible(labelEl)) return;
     const lr = getLabelRect(labelEl, controlEl);
     if (!lr) return;
-    const tr = controlEl.getBoundingClientRect();
     const hOverlap = Math.min(lr.right, tr.right) > Math.max(lr.left, tr.left);
     const stacked = hOverlap && (tr.top >= lr.bottom - 2 || lr.top >= tr.bottom - 2);
     if (!stacked) return;
@@ -928,8 +971,24 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
            return indexedKeys.map((_, idx) => String(idx));
          },
          getOwnPropertyDescriptor(_target, prop) {
-           if (hasFullIndex && typeof prop === 'string' && /^\\d+$/.test(prop) && Number(prop) < indexedKeys.length) {
-             return { configurable: true, enumerable: true, value: indexedKeys[Number(prop)] };
+           if (typeof prop === 'string') {
+             if (/^\\d+$/.test(prop)) {
+               if (!hasFullIndex) {
+                 state.unverified = true;
+                 return undefined;
+               }
+               if (Number(prop) < indexedKeys.length) {
+                 return { configurable: true, enumerable: true, value: indexedKeys[Number(prop)] };
+               }
+               return undefined;
+             }
+             const k = toKebab(prop);
+             if (k in frozen) {
+               return { configurable: true, enumerable: true, value: frozen[k] };
+             }
+             if ((docStyle && (k in docStyle || prop in docStyle)) || (!allowMissingCustom && k.startsWith('--'))) {
+               state.unverified = true;
+             }
            }
            return undefined;
          },
@@ -1069,7 +1128,18 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
              };
            }
            const val = Reflect.get(target, prop, target);
-           return typeof val === 'function' ? (...args) => val.apply(target, args.map((a) => (a === snapDoc ? target : a))) : val;
+           return typeof val === 'function'
+             ? (...args) => {
+                 const out = val.apply(target, args.map((a) => (a === snapDoc ? target : a)));
+                 if (out === target) return snapDoc;
+                 if (out && typeof out === 'object' && 'root' in out && out.root === target) {
+                   try {
+                     Object.defineProperty(out, 'root', { configurable: true, get: () => snapDoc });
+                   } catch {}
+                 }
+                 return out;
+               }
+             : val;
          },
        });
        const snapTop = window.top === window ? null : window.top;
@@ -1145,8 +1215,6 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
          ce.getBoundingClientRect = () => rect;
          ce.getClientRects = () => rects;
          try {
-           Object.defineProperty(ce, 'ownerDocument', { configurable: true, get: () => snapDoc });
-           Object.defineProperty(ce, 'baseURI', { configurable: true, get: () => snapBaseUri });
            if (le instanceof HTMLAnchorElement || le instanceof HTMLAreaElement) {
              const aProps = ['href', 'origin', 'protocol', 'host', 'hostname', 'port', 'pathname', 'search', 'hash'];
              for (let ai = 0; ai < aProps.length; ai += 1) {
@@ -1281,7 +1349,21 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
            hidden: { configurable: true, get: () => snapHidden },
            hasFocus: { configurable: true, value: () => snapHasFocus },
          });
+         rawSnapDoc.getRootNode = () => snapDoc;
        } catch {}
+       const allWalker = rawSnapDoc.createTreeWalker(rawSnapDoc, NodeFilter.SHOW_ALL);
+       let wn = allWalker.nextNode();
+       while (wn) {
+         try {
+           Object.defineProperty(wn, 'ownerDocument', { configurable: true, get: () => snapDoc });
+           Object.defineProperty(wn, 'baseURI', { configurable: true, get: () => snapBaseUri });
+           wn.getRootNode = () => snapDoc;
+           if (wn.parentNode === rawSnapDoc) {
+             Object.defineProperty(wn, 'parentNode', { configurable: true, get: () => snapDoc });
+           }
+         } catch {}
+         wn = allWalker.nextNode();
+       }
        return {
          skipped: false,
          state: snapState,
