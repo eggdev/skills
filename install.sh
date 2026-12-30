@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Deploys this repo's global agent config: canonical rules, provider-agnostic
-# global instructions, capability manifest, hooks, and skills. Safe to re-run;
-# everything is idempotent.
+# Deploys this repo's global agent config across Antigravity, Codex, Pi (`qwen`),
+# and Claude Code: canonical rules, worker.md contract, concise global instructions,
+# capability manifest, hooks (with automatic Codex trusted_hash sync), and curated
+# global skills. Safe to re-run; everything is idempotent.
 #
 # Run it by path from a clone of this repo:   ./install.sh
-# A bare `install.sh` makes the shell search PATH, and that search never finds this file.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -16,7 +16,6 @@ for tool in node npm; do
   fi
 done
 
-# Destinations that hold a real file or directory. The script never replaces those.
 kept=""
 
 link() {
@@ -32,25 +31,28 @@ link() {
   echo "linked $dest -> $target"
 }
 
-# Canonical rules: omp (and anything reading ~/.agents/rules) picks these up natively.
-link "$REPO/rules" "$HOME/.agents/rules"
+# Remove retired rubrics symlink if present.
+if [ -L "$HOME/.agents/rubrics" ]; then
+  rm -f "$HOME/.agents/rubrics"
+fi
 
-# Canonical rubrics: the judge runner reads these. See docs/rubric-evals.md.
-link "$REPO/rubrics" "$HOME/.agents/rubrics"
+# Canonical rules and transitive worker contract.
+link "$REPO/rules" "$HOME/.agents/rules"
+link "$REPO/home/worker.md" "$HOME/.agents/worker.md"
 
 # Build live box capability manifest (~/.config/agent-capabilities/manifest.md)
-# and assemble self-contained global instructions (~/.agents/AGENTS.md).
+# and assemble concise global instructions (~/.agents/AGENTS.md).
 node "$REPO/bin/refresh-capabilities.mjs"
 node "$REPO/bin/build-global-instructions.mjs"
 
 GLOBAL_AGENTS="$HOME/.agents/AGENTS.md"
 
-# Prose tier across all harnesses: Claude Code, Codex CLI, Gemini CLI, Antigravity.
-link "$GLOBAL_AGENTS" "$HOME/.claude/CLAUDE.md" \
-  "To keep your own file: move machine-local notes to ~/.config/agent-capabilities/box.md and re-run ./install.sh."
+# Prose tier across all harnesses: Codex CLI, Antigravity/Gemini CLI, Pi (`qwen`), Claude Code.
 link "$GLOBAL_AGENTS" "$HOME/.codex/AGENTS.md"
 link "$GLOBAL_AGENTS" "$HOME/.gemini/config/GEMINI.md"
 link "$GLOBAL_AGENTS" "$HOME/.gemini/GEMINI.md"
+link "$GLOBAL_AGENTS" "$HOME/.claude/CLAUDE.md" \
+  "To keep your own file: move machine-local notes to ~/.config/agent-capabilities/box.md and re-run ./install.sh."
 
 if [ -d "$HOME/.t3/userdata/providers/antigravity" ]; then
   for cfg_dir in "$HOME/.t3/userdata/providers/antigravity"/*/config; do
@@ -60,15 +62,15 @@ if [ -d "$HOME/.t3/userdata/providers/antigravity" ]; then
   done
 fi
 
-# Keep legacy prompt path synced for any tool/skill referencing ~/.claude/prompts/multi-agent-orchestrator.md.
 link "$REPO/home/multi-agent-orchestrator.md" "$HOME/.claude/prompts/multi-agent-orchestrator.md"
 
-# Enforcement + SessionStart tier for Claude Code, Codex CLI, and Antigravity.
-node "$REPO/hooks/install.mjs"
-
-# Skill installer: the `equip` command, runnable from any directory. The
-# package's prepare script links the bin, so plain `npm install` wires it too.
+# Install npm dependencies + link global `equip` CLI, then sync global skills & Pi (`~/.pi/agent/`).
 (cd "$REPO" && npm install --no-fund --no-audit --silent)
+node "$REPO/bin/equip.mjs" --all --global --prune
+node "$REPO/bin/sync-pi.mjs"
+
+# Enforcement + SessionStart tier across Antigravity, Codex (with trusted_hash sync), and Claude Code.
+node "$REPO/hooks/install.mjs"
 
 if ! node --test "$REPO/hooks/rule-gate.test.mjs" "$REPO/bin/equip.test.mjs"; then
   echo "install.sh: tests failed. Run 'npm test' in $REPO to see the failures." >&2
@@ -83,4 +85,4 @@ if [ -n "$kept" ]; then
     printf '%s' "$kept"
   } >&2
 fi
-echo "done - restart open agent sessions to pick up hooks (Codex: run /hooks once to trust them)"
+echo "done - global instructions, worker.md, skills, Pi settings, and hooks (including Codex trusted_hash) synced"

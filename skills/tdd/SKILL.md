@@ -1,36 +1,38 @@
 ---
 name: tdd
-description: Test-driven development. Use when the user wants to build features or fix bugs test-first, mentions "red-green-refactor", or wants integration tests.
+description: "Test-driven development at public seams via red-green vertical slices, real collaborators, and dead-test pruning."
 ---
 
 # Test-Driven Development
 
-TDD is the red → green loop. This skill is the reference that makes that loop produce tests worth keeping: what a good test is, where tests go, the anti-patterns, and the rules of the loop. Every section applies on every cycle — consult them before and during the loop, not after.
+TDD is the vertical `red -> green` loop at public module seams. Every test must earn its keep by guarding real caller-observable behavior and surviving internal refactors.
 
-When exploring the codebase, read `CONTEXT.md` (if it exists) so test names and interface vocabulary match the project's domain language, and respect ADRs in the area you're touching.
+## Supporting References
 
-## What a good test is
+- [tests.md](tests.md) - behavioral specification examples vs implementation-coupled tests
+- [mocking.md](mocking.md) - boundary-only mocking rules (never mock internal modules)
+- [references/prune-tests.md](references/prune-tests.md) - pruning tests that guard the past, nothing, or internal implementation
 
-Tests verify behavior through public interfaces, not implementation details. Code can change entirely; tests shouldn't. A good test reads like a specification — "user can checkout with valid cart" tells you exactly what capability exists — and survives refactors because it doesn't care about internal structure.
+## Seams - Where Tests Go
 
-See [tests.md](tests.md) for examples and [mocking.md](mocking.md) for mocking guidelines.
+A **seam** is the public boundary where callers observe behavior without reaching inside private state.
+Identify the public interface and critical behavioral seams from the code and domain vocabulary, then start the red-green loop directly (do not pause to ask a human to approve test seams unless product requirements themselves are ambiguous).
 
-## Seams — where tests go
+## What a Good Test Is
 
-A **seam** is the public boundary you test at: the interface where you observe behavior without reaching inside. Tests live at seams, never against internals.
+Tests verify behavior through public interfaces, not internal structure:
+- Reads like an executable specification ("user can checkout with a valid cart").
+- Imports and runs real in-project collaborators; mocks only true external system boundaries (third-party HTTP APIs, payment/email providers, clocks, randomness).
+- Computes expected values from an independent known-good literal or worked example, never by repeating the production formula.
 
-**Test only at pre-agreed seams.** Before writing any test, write down the seams under test and confirm them with the user. No test is written at an unconfirmed seam. You can't test everything — agreeing the seams up front is how testing effort lands on the critical paths and complex logic instead of every edge case.
+## Anti-Patterns
 
-Ask: "What's the public interface, and which seams should we test?"
+- **Implementation-coupled:** mocks internal modules (`./`, `../`, `@/`), asserts private fields or helper call counts, or queries side channels instead of the public interface.
+- **Tautological:** recomputes expected output with the same logic as the unit under test (`expect(add(a, b)).toBe(a + b)`) or asserts trivial placeholders (`expect(true).toBe(true)`).
+- **Horizontal slicing:** writing a batch of speculative tests upfront before implementing any slice. Work in **vertical tracer-bullet slices** instead: one failing behavioral test -> minimal passing code -> repeat.
 
-## Anti-patterns
+## Rules of the Loop
 
-- **Implementation-coupled** — mocks internal collaborators, tests private methods, or verifies through a side channel (querying the database instead of using the interface). The tell: the test breaks when you refactor but behavior hasn't changed.
-- **Tautological** — the assertion recomputes the expected value the way the code does (`expect(add(a, b)).toBe(a + b)`, a snapshot derived by hand the same way, a constant asserted equal to itself), so it passes by construction and can never disagree with the code. Expected values must come from an independent source of truth — a known-good literal, a worked example, the spec.
-- **Horizontal slicing** — writing all tests first, then all implementation. Bulk tests verify _imagined_ behavior: you test the _shape_ of things rather than user-facing behavior, the tests go insensitive to real changes, and you commit to test structure before understanding the implementation. Work in **vertical slices** instead — one test → one implementation → repeat, each test a **tracer bullet** that responds to what the last cycle taught you.
-
-## Rules of the loop
-
-- **Red before green.** Write the failing test first, then only enough code to pass it. Don't anticipate future tests or add speculative features.
-- **One slice at a time.** One seam, one test, one minimal implementation per cycle.
-- **Refactoring is not part of the loop.** It belongs to the review stage (see the `code-review` skill), not the red → green implementation cycle.
+1. **Red before green.** Write one failing test at a public seam and observe it fail for the expected behavioral reason before changing production code.
+2. **One vertical slice at a time.** Write only enough production code to pass the active failing test; add no speculative branches.
+3. **Refactor against green behavioral tests.** Once the slice is green, simplify internals while tests stay green, and prune redundant or non-behavioral tests per [references/prune-tests.md](references/prune-tests.md).

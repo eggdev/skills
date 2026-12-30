@@ -128,6 +128,21 @@ test("installAllGlobal installs every discovered skill across all global harness
       assert.ok(fs.existsSync(path.join(home, ".codex", "skills", name, "SKILL.md")));
       assert.ok(fs.existsSync(path.join(home, ".gemini", "config", "skills", name, "SKILL.md")));
     }
+
+    // Create stale skills + a stale non-symlink copy of alpha-skill, and verify prune: true replaces & removes them cleanly
+    fs.rmSync(path.join(home, ".agents", "skills", "alpha-skill"), { recursive: true, force: true });
+    fs.mkdirSync(path.join(home, ".agents", "skills", "alpha-skill"), { recursive: true });
+    fs.writeFileSync(path.join(home, ".agents", "skills", "alpha-skill", "SKILL.md"), "stale copy");
+    fs.mkdirSync(path.join(home, ".agents", "skills", "retired-skill"), { recursive: true });
+    fs.mkdirSync(path.join(home, ".pi", "agent", "skills", "emil-old"), { recursive: true });
+    const prunedOut = installAllGlobal({ home, skillsDir: customSkillsDir, prune: true });
+    assert.equal(prunedOut.results.length, 2);
+    assert.ok(fs.lstatSync(path.join(home, ".agents", "skills", "alpha-skill")).isSymbolicLink());
+    assert.ok(prunedOut.pruned.includes("~/.agents/skills/retired-skill"));
+    assert.ok(prunedOut.pruned.includes("~/.pi/agent/skills/emil-old"));
+    assert.ok(!fs.existsSync(path.join(home, ".agents", "skills", "retired-skill")));
+    assert.ok(!fs.existsSync(path.join(home, ".pi", "agent", "skills", "emil-old")));
+    assert.ok(fs.existsSync(path.join(home, ".agents", "skills", "alpha-skill", "SKILL.md")));
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
