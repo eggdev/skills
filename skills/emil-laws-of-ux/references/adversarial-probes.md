@@ -564,7 +564,7 @@ async () => {
 
 ### Doherty Latency Helper (`< 400ms` Action-to-Feedback)
 
-Measure real user-perceived response time using Playwright's Node monotonic clock (`performance.now()`) after `click({ trial: true })` completes actionability checks (so animation/stability wait time is excluded and cross-document navigations never subtract timestamps from different documents). Before clicking, expose a single per-page callback via `page.exposeFunction` and inject a CSP-safe watcher (built in Node with `new Function`, zero browser `eval`) driven by `MutationObserver`, `requestAnimationFrame`, and post-event microtasks so feedback rendered on an outgoing page during a pending navigation notifies Node immediately while re-attaching on `framenavigated`, `domcontentloaded`, and `load` for destination-page feedback. Assert that `feedbackPredicate` transitions from `false` before the click to `true` after it (never matching pre-existing text like `"Idle"` or throwing on a hidden earlier node):
+Measure real user-perceived response time using Playwright's Node monotonic clock (`performance.now()`) after `click({ trial: true })` completes actionability checks (so animation/stability wait time is excluded and cross-document navigations never subtract timestamps from different documents). Before clicking, expose a single per-page callback via `page.exposeFunction` and inject a CSP-safe watcher (built in Node with `new Function`, zero browser `eval`) driven by `MutationObserver`, `requestAnimationFrame`, and post-event microtasks so feedback rendered on an outgoing page during a pending navigation notifies Node immediately while re-attaching on `framenavigated`, `domcontentloaded`, and `load` for destination-page feedback. Assert that `feedbackPredicate` transitions from `false` before the click to `true` after it (never matching pre-existing text like `"Idle"` or throwing on a hidden earlier node). Async predicates snapshot the pre-dispatch DOM (up to `20000` elements) and throw `UNVERIFIED:` if that cap is exceeded; prefer synchronous predicates on larger documents:
 
 ```js
 async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, arg) {
@@ -597,6 +597,7 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
      if (window[guardKey]) return;
      window[guardKey] = true;
      const nativeGetComputedStyle = window.getComputedStyle.bind(window);
+     const MAX_SNAP_ELEMENTS = 20000;
      let armed = Boolean(armedInitially);
      let arming = false;
      let preCheckPending = false;
@@ -620,6 +621,7 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
        'pointer-events', 'cursor', 'z-index', 'font-size', 'font-weight', 'line-height', 'text-decoration'
      ];
      const toKebab = (prop) => String(prop).replace(/[A-Z]/g, (m) => '-' + m.toLowerCase());
+     const ZERO_RECT = { x: 0, y: 0, top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 };
      const onArmMessage = (e) => {
        if (e && e.data && e.data.__emilDohertyArm === token) {
          armFromTrigger(false);
@@ -703,64 +705,95 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
        });
      }
      function buildPreSnapshot() {
+       if (!document.documentElement) return { skipped: true };
        const snapDoc = document.implementation.createHTMLDocument(document.title);
+       const clonedRoot = snapDoc.importNode(document.documentElement, true);
+       snapDoc.replaceChild(clonedRoot, snapDoc.documentElement);
+       const liveEls = [document.documentElement, ...document.documentElement.querySelectorAll('*')];
+       const cloneEls = [clonedRoot, ...clonedRoot.querySelectorAll('*')];
+       if (liveEls.length !== cloneEls.length || liveEls.length > MAX_SNAP_ELEMENTS) {
+         return { skipped: true };
+       }
        const styleMap = new WeakMap();
        let snapActiveEl = null;
-       if (document.documentElement) {
-         const clonedRoot = snapDoc.importNode(document.documentElement, true);
-         snapDoc.replaceChild(clonedRoot, snapDoc.documentElement);
-         const liveEls = [document.documentElement, ...document.documentElement.querySelectorAll('*')];
-         const cloneEls = [clonedRoot, ...clonedRoot.querySelectorAll('*')];
-         if (liveEls.length === cloneEls.length && liveEls.length <= 2500) {
-           for (let i = 0; i < liveEls.length; i += 1) {
-             const le = liveEls[i];
-             const ce = cloneEls[i];
-             if (le === document.activeElement) snapActiveEl = ce;
-             const rect = le.getBoundingClientRect();
-             const cs = nativeGetComputedStyle(le);
-             const frozen = Object.create(null);
-             for (let j = 0; j < SNAP_STYLE_PROPS.length; j += 1) {
-               const p = SNAP_STYLE_PROPS[j];
-               frozen[p] = cs.getPropertyValue(p);
-             }
-             styleMap.set(ce, { frozen, cs });
-             ce.getBoundingClientRect = () => rect;
-             ce.getClientRects = () => (rect.width > 0 || rect.height > 0 ? [rect] : []);
-             try {
-               const vis = typeof le.checkVisibility === 'function'
-                 ? le.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
-                 : rect.width > 0 && rect.height > 0 && frozen.visibility !== 'hidden' && frozen.display !== 'none';
-               ce.checkVisibility = () => vis;
-               const w = Math.round(rect.width);
-               const h = Math.round(rect.height);
-               const hasOffsetParent = le instanceof HTMLElement && le.offsetParent !== null;
-               Object.defineProperties(ce, {
-                 offsetWidth: { configurable: true, get: () => w },
-                 offsetHeight: { configurable: true, get: () => h },
-                 clientWidth: { configurable: true, get: () => w },
-                 clientHeight: { configurable: true, get: () => h },
-                 offsetParent: { configurable: true, get: () => (hasOffsetParent ? (snapDoc.body || clonedRoot) : null) },
-               });
-             } catch {}
-             if (le instanceof HTMLInputElement || le instanceof HTMLTextAreaElement || le instanceof HTMLSelectElement) {
-               try {
-                 const val = le.value;
-                 Object.defineProperty(ce, 'value', { configurable: true, get: () => val });
-                 if ('checked' in le) {
-                   const chk = le.checked;
-                   Object.defineProperty(ce, 'checked', { configurable: true, get: () => chk });
-                 }
-                 if ('selectedIndex' in le) {
-                   const idx = le.selectedIndex;
-                   Object.defineProperty(ce, 'selectedIndex', { configurable: true, get: () => idx });
-                 }
-                 if (le instanceof HTMLInputElement && le.files) {
-                   const files = Array.from(le.files);
-                   Object.defineProperty(ce, 'files', { configurable: true, get: () => files });
-                 }
-               } catch {}
-             }
+       for (let i = 0; i < liveEls.length; i += 1) {
+         const le = liveEls[i];
+         const ce = cloneEls[i];
+         if (le === document.activeElement) snapActiveEl = ce;
+         const hasNativeCV = typeof le.checkVisibility === 'function';
+         const cvBase = hasNativeCV ? le.checkVisibility() : true;
+         const cs = nativeGetComputedStyle(le);
+         const frozen = Object.create(null);
+         if (cvBase) {
+           for (let j = 0; j < SNAP_STYLE_PROPS.length; j += 1) {
+             const p = SNAP_STYLE_PROPS[j];
+             frozen[p] = cs.getPropertyValue(p);
            }
+         } else {
+           frozen.display = cs.display;
+           frozen.visibility = cs.visibility;
+           frozen.opacity = cs.opacity;
+           frozen['content-visibility'] = cs.getPropertyValue('content-visibility');
+         }
+         styleMap.set(ce, { frozen, cs });
+         const rect = cvBase ? le.getBoundingClientRect() : ZERO_RECT;
+         ce.getBoundingClientRect = () => rect;
+         ce.getClientRects = () => (rect.width > 0 || rect.height > 0 ? [rect] : []);
+         try {
+           if (hasNativeCV) {
+             const cvOp = cvBase && le.checkVisibility({ checkOpacity: true });
+             const cvVis = cvBase && le.checkVisibility({ checkVisibilityCSS: true });
+             const cvAuto = cvBase && le.checkVisibility({ contentVisibilityAuto: true });
+             ce.checkVisibility = (opts) => {
+               if (!cvBase) return false;
+               if (opts && (opts.checkOpacity || opts.opacityProperty) && !cvOp) return false;
+               if (opts && (opts.checkVisibilityCSS || opts.visibilityProperty) && !cvVis) return false;
+               if (opts && opts.contentVisibilityAuto && !cvAuto) return false;
+               return true;
+             };
+           }
+           const cw = cvBase ? le.clientWidth : 0;
+           const ch = cvBase ? le.clientHeight : 0;
+           const ct = cvBase ? le.clientTop : 0;
+           const cl = cvBase ? le.clientLeft : 0;
+           Object.defineProperties(ce, {
+             clientWidth: { configurable: true, get: () => cw },
+             clientHeight: { configurable: true, get: () => ch },
+             clientTop: { configurable: true, get: () => ct },
+             clientLeft: { configurable: true, get: () => cl },
+           });
+           if (le instanceof HTMLElement) {
+             const ow = cvBase ? le.offsetWidth : 0;
+             const oh = cvBase ? le.offsetHeight : 0;
+             const ot = cvBase ? le.offsetTop : 0;
+             const ol = cvBase ? le.offsetLeft : 0;
+             const hasOp = cvBase && le.offsetParent !== null;
+             Object.defineProperties(ce, {
+               offsetWidth: { configurable: true, get: () => ow },
+               offsetHeight: { configurable: true, get: () => oh },
+               offsetTop: { configurable: true, get: () => ot },
+               offsetLeft: { configurable: true, get: () => ol },
+               offsetParent: { configurable: true, get: () => (hasOp ? (snapDoc.body || clonedRoot) : null) },
+             });
+           }
+         } catch {}
+         if (le instanceof HTMLInputElement || le instanceof HTMLTextAreaElement || le instanceof HTMLSelectElement) {
+           try {
+             const val = le.value;
+             Object.defineProperty(ce, 'value', { configurable: true, get: () => val });
+             if ('checked' in le) {
+               const chk = le.checked;
+               Object.defineProperty(ce, 'checked', { configurable: true, get: () => chk });
+             }
+             if ('selectedIndex' in le) {
+               const idx = le.selectedIndex;
+               Object.defineProperty(ce, 'selectedIndex', { configurable: true, get: () => idx });
+             }
+             if (le instanceof HTMLInputElement && le.files) {
+               const files = Array.from(le.files);
+               Object.defineProperty(ce, 'files', { configurable: true, get: () => files });
+             }
+           } catch {}
          }
        }
        const snapGetComputedStyle = (el, pseudo) => {
@@ -795,14 +828,13 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
          Object.defineProperty(snapDoc, 'defaultView', { configurable: true, get: () => snapWin });
          Object.defineProperty(snapDoc, 'activeElement', { configurable: true, get: () => snapActiveEl || snapDoc.body });
        } catch {}
-       return { snapDoc, snapWin, snapGetComputedStyle };
+       return { skipped: false, snapDoc, snapWin, snapGetComputedStyle };
      }
      function armFromTrigger(skipPreCheck) {
        if (done || armed || arming) return;
        arming = true;
        for (const evt of armEvents) window.removeEventListener(evt, armOnDispatch, true);
        window.removeEventListener('message', onArmMessage, true);
-       notify('start');
        if (!skipPreCheck) {
          try {
            const pre = runPred(document, window, nativeGetComputedStyle, arg);
@@ -811,45 +843,54 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
              let snap = null;
              try {
                snap = buildPreSnapshot();
-             } catch {}
-             if (snap) {
-               preCheckPending = true;
-               Promise.resolve()
-                 .then(() => runPred(snap.snapDoc, snap.snapWin, snap.snapGetComputedStyle, arg))
-                 .then(
-                   (wasTrueOnPreDoc) => {
-                     preCheckPending = false;
-                     if (done) return;
-                     if (wasTrueOnPreDoc) {
-                       finish('already_true');
-                       return;
-                     }
-                     if (pendingHit) {
-                       finish('hit');
-                       return;
-                     }
-                     evaluateNow();
-                   },
-                   () => {
-                     preCheckPending = false;
-                     if (done) return;
-                     if (pendingHit) finish('hit');
-                     else evaluateNow();
-                   },
-                 );
+             } catch {
+               snap = { skipped: true };
              }
+             notify('start');
+             if (!snap || snap.skipped) {
+               finish('unverified_precheck');
+               return;
+             }
+             preCheckPending = true;
+             Promise.resolve()
+               .then(() => runPred(snap.snapDoc, snap.snapWin, snap.snapGetComputedStyle, arg))
+               .then(
+                 (wasTrueOnPreDoc) => {
+                   preCheckPending = false;
+                   if (done) return;
+                   if (wasTrueOnPreDoc) {
+                     finish('already_true');
+                     return;
+                   }
+                   if (pendingHit) {
+                     finish('hit');
+                     return;
+                   }
+                   evaluateNow();
+                 },
+                 () => {
+                   preCheckPending = false;
+                   if (done) return;
+                   if (pendingHit) finish('hit');
+                   else evaluateNow();
+                 },
+               );
              armed = true;
              ensureObserving();
              scheduleRaf();
              return;
            }
+           notify('start');
            if (pre) {
              finish('already_true');
              return;
            }
          } catch {
            preCheckPending = false;
+           notify('start');
          }
+       } else {
+         notify('start');
        }
        armed = true;
        ensureObserving();
@@ -955,6 +996,14 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
     }
     if (event === 'already_true') {
       rejectHit(new Error('feedbackPredicate became true before click dispatch'));
+      return;
+    }
+    if (event === 'unverified_precheck') {
+      rejectHit(
+        new Error(
+          'UNVERIFIED: pre-dispatch async DOM snapshot skipped (document exceeded 20000 elements); use a synchronous feedbackPredicate',
+        ),
+      );
       return;
     }
     if (event === 'candidate_hit') {
