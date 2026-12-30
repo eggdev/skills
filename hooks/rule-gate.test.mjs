@@ -117,6 +117,30 @@ test("no-git-bypass: force push blocked, lease-protected push allowed", () => {
   assert.equal(evaluate(rules, "PreToolUse", lease).length, 0);
 });
 
+test("no-sidecar-directories: blocks creating sidecar repo dirs, allows branches/worktrees/cleanup", () => {
+  for (const cmd of [
+    "mkdir -p ~/dev/fond-v2",
+    "mkdir /Volumes/Dev/fond-v2",
+    "git clone https://github.com/eggdev/fond.git ~/dev/fond-v2",
+    "mv /Volumes/Dev/fond /Volumes/Dev/fond-v1-archive",
+    "cp -R ~/dev/neighborhood ../neighborhood-rewrite",
+    "ln -s /Volumes/Dev/fond-v2 ~/dev/fond-v2",
+  ]) {
+    const targets = normalizeToolCall("Bash", { command: cmd });
+    assert.equal(evaluate(rules, "PreToolUse", targets)[0]?.rule.name, "no-sidecar-directories", cmd);
+  }
+  for (const cmd of [
+    "rm -rf /Volumes/Dev/fond-v1-archive",
+    "mkdir -p apps/web/src/api-v2",
+    "git checkout -b feat/fond-v2",
+    "git worktree add ../fond.worktrees/feat-v2 -b feat/v2",
+    "git clone https://github.com/eggdev/agent-archive.git ~/dev/agent-archive",
+  ]) {
+    const targets = normalizeToolCall("Bash", { command: cmd });
+    assert.equal(evaluate(rules, "PreToolUse", targets).length, 0, cmd);
+  }
+});
+
 test("no-lint-suppressions: nudges at PostToolUse only", () => {
   const targets = normalizeToolCall("Edit", {
     file_path: "src/a.ts",
