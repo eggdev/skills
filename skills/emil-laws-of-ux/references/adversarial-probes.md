@@ -51,161 +51,6 @@ async () => {
   const coarse = vw <= 480 || window.matchMedia('(pointer: coarse)').matches;
   const minTarget = coarse ? 44 : 24;
 
-  const isVisible = (el) => {
-    const r = el.getBoundingClientRect();
-    if (!(r.width > 0 && r.height > 0 && r.bottom > 0 && r.right > 0 && r.top < vh && r.left < vw)) {
-      return false;
-    }
-    for (let cur = el; cur; cur = cur.parentElement) {
-      if (cur.hidden || cur.inert || cur.getAttribute('aria-hidden') === 'true') return false;
-      const style = window.getComputedStyle(cur);
-      if (
-        style.display === 'none' ||
-        style.visibility === 'hidden' ||
-        style.contentVisibility === 'hidden' ||
-        Number(style.opacity) === 0
-      ) {
-        return false;
-      }
-    }
-    return true;
-  };
-
-  const labelOf = (el) =>
-    (el.getAttribute('aria-label') || el.getAttribute('title') || el.textContent || el.getAttribute('placeholder') || el.tagName)
-      .replace(/\s+/g, ' ')
-      .trim()
-      .slice(0, 48);
-
-  const colorCanvas = document.createElement('canvas');
-  colorCanvas.width = 1;
-  colorCanvas.height = 1;
-  const colorCtx = colorCanvas.getContext('2d', { willReadFrequently: true });
-  const parseRgba = (value) => {
-    if (!colorCtx || !value || value === 'transparent') return [0, 0, 0, 0];
-    colorCtx.clearRect(0, 0, 1, 1);
-    colorCtx.fillStyle = 'rgba(0, 0, 0, 0)';
-    colorCtx.fillStyle = value;
-    colorCtx.fillRect(0, 0, 1, 1);
-    const [r, g, b, a] = colorCtx.getImageData(0, 0, 1, 1).data;
-    return [r, g, b, a / 255];
-  };
-  const relativeLuminance = ([r, g, b]) => {
-    const ch = (c) => {
-      const s = c / 255;
-      return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
-    };
-    return 0.2126 * ch(r) + 0.7152 * ch(g) + 0.0722 * ch(b);
-  };
-  const effectiveSurfaceRgba = (el) => {
-    for (let cur = el.parentElement; cur; cur = cur.parentElement) {
-      const rgba = parseRgba(window.getComputedStyle(cur).backgroundColor);
-      if (rgba[3] >= 0.85) return rgba;
-    }
-    return [255, 255, 255, 1];
-  };
-
-  const interactive = [...document.querySelectorAll('a[href], button, input, select, textarea, [role="button"], [role="tab"], [role="menuitem"], [role="checkbox"], [role="switch"]')]
-    .filter((el) => isVisible(el) && !el.hasAttribute('disabled') && el.getAttribute('aria-disabled') !== 'true');
-
-  const rects = interactive.map((el) => ({ el, r: el.getBoundingClientRect(), label: labelOf(el) }));
-
-  // Lane 1: Fitts's Law (target size + adjacent/touching spacing + focus-to-CTA distance)
-  const smallTargets = rects
-    .filter(({ r }) => r.width < minTarget || r.height < minTarget)
-    .map(({ r, label }) => ({ label, w: Math.round(r.width), h: Math.round(r.height), min: minTarget }));
-
-  const crowdedPairs = [];
-  const seenPairs = new Set();
-  for (let i = 0; i < rects.length; i += 1) {
-    for (let j = i + 1; j < rects.length; j += 1) {
-      if (rects[i].el.contains(rects[j].el) || rects[j].el.contains(rects[i].el)) continue;
-      const a = rects[i].r;
-      const b = rects[j].r;
-      const vOverlap = Math.min(a.bottom, b.bottom) > Math.max(a.top, b.top);
-      const hOverlap = Math.min(a.right, b.right) > Math.max(a.left, b.left);
-      let gapPx = null;
-      if (vOverlap) {
-        const dx = Math.max(0, b.left - a.right, a.left - b.right);
-        if (dx < 8) gapPx = Math.round(dx);
-      }
-      if (hOverlap) {
-        const dy = Math.max(0, b.top - a.bottom, a.top - b.bottom);
-        if (dy < 8) gapPx = gapPx === null ? Math.round(dy) : Math.min(gapPx, Math.round(dy));
-      }
-      if (gapPx !== null) {
-        const key = `${i}:${j}`;
-        if (!seenPairs.has(key)) {
-          seenPairs.add(key);
-          crowdedPairs.push({ a: rects[i].label, b: rects[j].label, gapPx });
-        }
-      }
-    }
-  }
-
-  const centerOf = (r) => ({ x: r.left + r.width / 2, y: r.top + r.height / 2 });
-  const focusedEl = document.activeElement instanceof HTMLElement && isVisible(document.activeElement)
-    ? document.activeElement
-    : null;
-  const isSubmitControl = (el) =>
-    (el instanceof HTMLButtonElement || el instanceof HTMLInputElement) &&
-    (el.type === 'submit' || el.type === 'image') &&
-    !el.disabled &&
-    !el.matches(':disabled') &&
-    el.getAttribute('aria-disabled') !== 'true' &&
-    isVisible(el);
-  const ownerForm =
-    focusedEl && 'form' in focusedEl
-      ? focusedEl.form
-      : focusedEl
-        ? focusedEl.closest('form')
-        : null;
-  const fallbackScope = !ownerForm && focusedEl ? focusedEl.closest('[role="form"]') || document : document;
-  const primarySubmit =
-    [...(ownerForm ? document : fallbackScope).querySelectorAll('button, input')].find(
-      (el) => isSubmitControl(el) && (ownerForm ? el.form === ownerForm : el.form === null),
-    ) || null;
-  const focusToSubmitPx = focusedEl && primarySubmit
-    ? (() => {
-        const fc = centerOf(focusedEl.getBoundingClientRect());
-        const sc = centerOf(primarySubmit.getBoundingClientRect());
-        return Math.round(Math.hypot(sc.x - fc.x, sc.y - fc.y));
-      })()
-    : null;
-
-  // Lane 1: Parkinson's / Tesler's (repeat inputs missing autocomplete, small touch input font)
-  const inputsMissingAutocomplete = [];
-  const smallFontInputs = [];
-  for (const el of document.querySelectorAll('input, textarea, select')) {
-    if (!isVisible(el)) continue;
-    const type = (el.getAttribute('type') || 'text').toLowerCase();
-    if (['hidden', 'checkbox', 'radio', 'range', 'button', 'submit'].includes(type)) continue;
-    const fs = parseFloat(window.getComputedStyle(el).fontSize);
-    if (coarse && fs < 16) smallFontInputs.push({ label: labelOf(el), fontSize: fs });
-    const nameHint = `${el.getAttribute('name') || ''} ${el.getAttribute('id') || ''} ${type}`.toLowerCase();
-    if (/(email|tel|phone|name|zip|postal|address|password|city|state|country|card)/.test(nameHint) && !el.getAttribute('autocomplete')) {
-      inputsMissingAutocomplete.push({ label: labelOf(el), type });
-    }
-  }
-
-  // Lane 2 & 3: Hick's / Choice Overload / Cognitive Load
-  const ungroupedLargeLists = [...document.querySelectorAll('ul, ol, [role="listbox"], [role="menu"], select')]
-    .filter(isVisible)
-    .map((list) => {
-      const items = list.tagName === 'SELECT'
-        ? list.querySelectorAll('option').length
-        : list.querySelectorAll(':scope > li, :scope > [role="option"], :scope > [role="menuitem"]').length;
-      const groups = list.querySelectorAll('optgroup, [role="group"], [role="separator"]').length;
-      return { tag: list.tagName, items, groups, label: labelOf(list) };
-    })
-    .filter((x) => x.items > 9 && x.groups === 0);
-
-  const iconOnlyButtons = interactive
-    .filter((el) => el.tagName === 'BUTTON' || el.getAttribute('role') === 'button')
-    .filter((el) => el.querySelector('svg') && !(el.textContent || '').trim())
-    .map((el) => ({ label: el.getAttribute('aria-label') || '(NO ARIA LABEL)' }));
-
-  // Lane 4: Gestalt Proximity across wrapper-per-field, label[for], wrapping label, and aria-labelledby
   const resolveCssLen = (tok, axisSize) => {
     if (!tok || tok === 'auto') return null;
     if (tok.endsWith('%')) return (parseFloat(tok) / 100) * axisSize;
@@ -361,11 +206,294 @@ async () => {
           }
         }
       }
-      if (right - left <= 1 || bottom - top <= 1) return null;
+      if (right - left <= 0.5 || bottom - top <= 0.5) return null;
     }
-    if (right - left <= 1 || bottom - top <= 1) return null;
+    if (right - left <= 0.5 || bottom - top <= 0.5) return null;
     return { left, top, right, bottom, width: right - left, height: bottom - top };
   };
+
+  const isVisible = (el) => {
+    const r = el.getBoundingClientRect();
+    if (!(r.width > 0 && r.height > 0 && r.bottom > 0 && r.right > 0 && r.top < vh && r.left < vw)) {
+      return false;
+    }
+    const selfStyle = window.getComputedStyle(el);
+    if (selfStyle.visibility !== 'visible') return false;
+    for (let cur = el; cur; cur = cur.parentElement) {
+      if (cur.hidden || cur.inert || cur.getAttribute('aria-hidden') === 'true') return false;
+      const style = cur === el ? selfStyle : window.getComputedStyle(cur);
+      if (
+        style.display === 'none' ||
+        (cur !== el && style.contentVisibility === 'hidden') ||
+        Number(style.opacity) === 0
+      ) {
+        return false;
+      }
+    }
+    const clipped = clipRectToAncestors(r, el);
+    return Boolean(clipped && clipped.right > 0 && clipped.bottom > 0 && clipped.left < vw && clipped.top < vh);
+  };
+
+  const isDisabledControl = (el) =>
+    el.hasAttribute('disabled') ||
+    ('disabled' in el && Boolean(el.disabled)) ||
+    (typeof el.matches === 'function' && el.matches(':disabled')) ||
+    el.getAttribute('aria-disabled') === 'true';
+
+  const resolveAriaLabelledBy = (el) => {
+    const ids = (el.getAttribute('aria-labelledby') || '').trim().split(/\s+/).filter(Boolean);
+    if (ids.length === 0) return '';
+    const parts = [];
+    for (const id of ids) {
+      const ref = document.getElementById(id);
+      if (!ref) continue;
+      const text = (
+        (ref !== el && ref.getAttribute('aria-label')) ||
+        ref.textContent ||
+        ref.getAttribute('alt') ||
+        ('value' in ref && typeof ref.value === 'string' ? ref.value : '')
+      ).replace(/\s+/g, ' ').trim();
+      if (text) parts.push(text);
+    }
+    return parts.join(' ').trim();
+  };
+
+  const subtreeAccessibleText = (root) => {
+    const parts = [];
+    const visit = (node) => {
+      if (node.nodeType === Node.TEXT_NODE) {
+        const t = (node.nodeValue || '').replace(/\s+/g, ' ').trim();
+        if (t) parts.push(t);
+        return;
+      }
+      if (node.nodeType !== Node.ELEMENT_NODE) return;
+      const tag = node.tagName.toLowerCase();
+      if (tag === 'script' || tag === 'style' || node.hidden || node.getAttribute('aria-hidden') === 'true') return;
+      const st = window.getComputedStyle(node);
+      if (st.display === 'none') return;
+      if (tag === 'svg') {
+        if (st.visibility !== 'visible') return;
+        const svgLbl = resolveAriaLabelledBy(node) || (node.getAttribute('aria-label') || '').trim();
+        if (svgLbl) {
+          parts.push(svgLbl);
+          return;
+        }
+        const titleEl = node.querySelector(':scope > title');
+        if (titleEl && (titleEl.textContent || '').trim()) {
+          parts.push(titleEl.textContent.replace(/\s+/g, ' ').trim());
+        }
+        return;
+      }
+      if (st.visibility !== 'visible') return;
+      const nestedLbl = resolveAriaLabelledBy(node) || (node.getAttribute('aria-label') || '').trim();
+      if (nestedLbl) {
+        parts.push(nestedLbl);
+        return;
+      }
+      if (tag === 'img') {
+        const alt = (node.getAttribute('alt') || '').trim();
+        if (alt) parts.push(alt);
+        return;
+      }
+      for (const child of node.childNodes) visit(child);
+    };
+    for (const child of root.childNodes) visit(child);
+    return parts.join(' ').replace(/\s+/g, ' ').trim();
+  };
+
+  const accessibleNameOf = (el) => {
+    const labelledBy = resolveAriaLabelledBy(el);
+    if (labelledBy) return labelledBy;
+    const ariaLabel = (el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
+    if (ariaLabel) return ariaLabel;
+    if ('labels' in el && el.labels && el.labels.length > 0) {
+      const labelParts = [];
+      for (const lbl of el.labels) {
+        if (lbl.contains(el)) {
+          const clone = lbl.cloneNode(true);
+          const selfMatch = el.id ? clone.querySelector(`#${CSS.escape(el.id)}`) : null;
+          if (selfMatch) selfMatch.remove();
+          else {
+            const matches = clone.querySelectorAll(el.tagName);
+            const liveMatches = [...lbl.querySelectorAll(el.tagName)];
+            const idx = liveMatches.indexOf(el);
+            if (idx >= 0 && matches[idx]) matches[idx].remove();
+          }
+          const t = (clone.getAttribute('aria-label') || clone.textContent || '').replace(/\s+/g, ' ').trim();
+          if (t) labelParts.push(t);
+        } else {
+          const t = (lbl.getAttribute('aria-label') || lbl.textContent || '').replace(/\s+/g, ' ').trim();
+          if (t) labelParts.push(t);
+        }
+      }
+      const combined = labelParts.join(' ').trim();
+      if (combined) return combined;
+    }
+    if (el instanceof HTMLInputElement) {
+      if (el.type === 'image') {
+        const alt = (el.getAttribute('alt') || '').replace(/\s+/g, ' ').trim();
+        if (alt) return alt;
+      }
+      if (['button', 'submit', 'reset'].includes(el.type) && el.value.trim()) {
+        return el.value.replace(/\s+/g, ' ').trim();
+      }
+    }
+    const sub = subtreeAccessibleText(el);
+    if (sub) return sub;
+    return (el.getAttribute('title') || '').replace(/\s+/g, ' ').trim();
+  };
+
+  const labelOf = (el) =>
+    (accessibleNameOf(el) || el.getAttribute('placeholder') || el.tagName)
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 48);
+
+  const colorCanvas = document.createElement('canvas');
+  colorCanvas.width = 1;
+  colorCanvas.height = 1;
+  const colorCtx = colorCanvas.getContext('2d', { willReadFrequently: true });
+  const parseRgba = (value) => {
+    if (!colorCtx || !value || value === 'transparent') return [0, 0, 0, 0];
+    colorCtx.clearRect(0, 0, 1, 1);
+    colorCtx.fillStyle = 'rgba(0, 0, 0, 0)';
+    colorCtx.fillStyle = value;
+    colorCtx.fillRect(0, 0, 1, 1);
+    const [r, g, b, a] = colorCtx.getImageData(0, 0, 1, 1).data;
+    return [r, g, b, a / 255];
+  };
+  const relativeLuminance = ([r, g, b]) => {
+    const ch = (c) => {
+      const s = c / 255;
+      return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+    };
+    return 0.2126 * ch(r) + 0.7152 * ch(g) + 0.0722 * ch(b);
+  };
+  const effectiveSurfaceRgba = (el) => {
+    for (let cur = el.parentElement; cur; cur = cur.parentElement) {
+      const rgba = parseRgba(window.getComputedStyle(cur).backgroundColor);
+      if (rgba[3] >= 0.85) return rgba;
+    }
+    return [255, 255, 255, 1];
+  };
+
+  const hasVisibleTextOutsideSvg = (el) => {
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    let node = walker.nextNode();
+    while (node) {
+      if ((node.nodeValue || '').trim().length > 0) {
+        const parent = node.parentElement;
+        if (parent && !parent.closest('svg, script, style') && isVisible(parent)) {
+          const ps = window.getComputedStyle(parent);
+          if (parseRgba(ps.webkitTextFillColor || ps.color)[3] > 0 || parseFloat(ps.webkitTextStrokeWidth) > 0) {
+            return true;
+          }
+        }
+      }
+      node = walker.nextNode();
+    }
+    return false;
+  };
+
+  const interactive = [...document.querySelectorAll('a[href], button, input, select, textarea, [role="button"], [role="tab"], [role="menuitem"], [role="checkbox"], [role="switch"]')]
+    .filter((el) => isVisible(el) && !isDisabledControl(el));
+
+  const rects = interactive.map((el) => ({ el, r: el.getBoundingClientRect(), label: labelOf(el) }));
+
+  // Lane 1: Fitts's Law (target size + adjacent/touching spacing + focus-to-CTA distance)
+  const smallTargets = rects
+    .filter(({ r }) => r.width < minTarget || r.height < minTarget)
+    .map(({ r, label }) => ({ label, w: Math.round(r.width), h: Math.round(r.height), min: minTarget }));
+
+  const crowdedPairs = [];
+  const seenPairs = new Set();
+  for (let i = 0; i < rects.length; i += 1) {
+    for (let j = i + 1; j < rects.length; j += 1) {
+      if (rects[i].el.contains(rects[j].el) || rects[j].el.contains(rects[i].el)) continue;
+      const a = rects[i].r;
+      const b = rects[j].r;
+      const vOverlap = Math.min(a.bottom, b.bottom) > Math.max(a.top, b.top);
+      const hOverlap = Math.min(a.right, b.right) > Math.max(a.left, b.left);
+      let gapPx = null;
+      if (vOverlap) {
+        const dx = Math.max(0, b.left - a.right, a.left - b.right);
+        if (dx < 8) gapPx = Math.round(dx);
+      }
+      if (hOverlap) {
+        const dy = Math.max(0, b.top - a.bottom, a.top - b.bottom);
+        if (dy < 8) gapPx = gapPx === null ? Math.round(dy) : Math.min(gapPx, Math.round(dy));
+      }
+      if (gapPx !== null) {
+        const key = `${i}:${j}`;
+        if (!seenPairs.has(key)) {
+          seenPairs.add(key);
+          crowdedPairs.push({ a: rects[i].label, b: rects[j].label, gapPx });
+        }
+      }
+    }
+  }
+
+  const centerOf = (r) => ({ x: r.left + r.width / 2, y: r.top + r.height / 2 });
+  const focusedEl = document.activeElement instanceof HTMLElement && isVisible(document.activeElement)
+    ? document.activeElement
+    : null;
+  const isSubmitControl = (el) =>
+    (el instanceof HTMLButtonElement || el instanceof HTMLInputElement) &&
+    (el.type === 'submit' || el.type === 'image') &&
+    !isDisabledControl(el) &&
+    isVisible(el);
+  const ownerForm =
+    focusedEl && 'form' in focusedEl
+      ? focusedEl.form
+      : focusedEl
+        ? focusedEl.closest('form')
+        : null;
+  const fallbackScope = !ownerForm && focusedEl ? focusedEl.closest('[role="form"]') || document : document;
+  const primarySubmit =
+    [...(ownerForm ? document : fallbackScope).querySelectorAll('button, input')].find(
+      (el) => isSubmitControl(el) && (ownerForm ? el.form === ownerForm : el.form === null),
+    ) || null;
+  const focusToSubmitPx = focusedEl && primarySubmit
+    ? (() => {
+        const fc = centerOf(focusedEl.getBoundingClientRect());
+        const sc = centerOf(primarySubmit.getBoundingClientRect());
+        return Math.round(Math.hypot(sc.x - fc.x, sc.y - fc.y));
+      })()
+    : null;
+
+  // Lane 1: Parkinson's / Tesler's (repeat inputs missing autocomplete, small touch input font)
+  const inputsMissingAutocomplete = [];
+  const smallFontInputs = [];
+  for (const el of document.querySelectorAll('input, textarea, select')) {
+    if (!isVisible(el) || isDisabledControl(el)) continue;
+    const type = (el.getAttribute('type') || 'text').toLowerCase();
+    if (['hidden', 'checkbox', 'radio', 'range', 'button', 'submit'].includes(type)) continue;
+    const fs = parseFloat(window.getComputedStyle(el).fontSize);
+    if (coarse && fs < 16) smallFontInputs.push({ label: labelOf(el), fontSize: fs });
+    const nameHint = `${el.getAttribute('name') || ''} ${el.getAttribute('id') || ''} ${type}`.toLowerCase();
+    if (/(email|tel|phone|name|zip|postal|address|password|city|state|country|card)/.test(nameHint) && !el.getAttribute('autocomplete')) {
+      inputsMissingAutocomplete.push({ label: labelOf(el), type });
+    }
+  }
+
+  // Lane 2 & 3: Hick's / Choice Overload / Cognitive Load
+  const ungroupedLargeLists = [...document.querySelectorAll('ul, ol, [role="listbox"], [role="menu"], select')]
+    .filter(isVisible)
+    .map((list) => {
+      const items = list.tagName === 'SELECT'
+        ? list.querySelectorAll('option').length
+        : list.querySelectorAll(':scope > li, :scope > [role="option"], :scope > [role="menuitem"]').length;
+      const groups = list.querySelectorAll('optgroup, [role="group"], [role="separator"]').length;
+      return { tag: list.tagName, items, groups, label: labelOf(list) };
+    })
+    .filter((x) => x.items > 9 && x.groups === 0);
+
+  const iconOnlyButtons = interactive
+    .filter((el) => el.tagName === 'BUTTON' || el.getAttribute('role') === 'button')
+    .filter((el) => el.querySelector('svg') && !hasVisibleTextOutsideSvg(el))
+    .map((el) => ({ label: accessibleNameOf(el).slice(0, 48) || '(NO ARIA LABEL)' }));
+
+  // Lane 4: Gestalt Proximity across wrapper-per-field, label[for], wrapping label, and aria-labelledby
   const getLabelRect = (labelEl, controlEl) => {
     const labelStyle = window.getComputedStyle(labelEl);
     const hasBoxChrome =
@@ -445,7 +573,7 @@ async () => {
       addPair(label, label.querySelector('input, select, textarea'));
     }
   }
-  for (const control of document.querySelectorAll('[aria-labelledby]')) {
+  for (const control of document.querySelectorAll('input[aria-labelledby], select[aria-labelledby], textarea[aria-labelledby], [role="textbox"][aria-labelledby], [role="combobox"][aria-labelledby], [role="listbox"][aria-labelledby]')) {
     const ids = (control.getAttribute('aria-labelledby') || '').trim().split(/\s+/).filter(Boolean);
     if (ids.length > 0) addPair(document.getElementById(ids[0]), control);
   }
@@ -591,7 +719,7 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
   const armFnName = `__emilDohertyArm_${token}`;
   const installWatcher = new Function(
     'payload',
-    `const runPred = (document, window, getComputedStyle, __arg) => (${String(feedbackPredicate)})(__arg);
+    `const runPred = (document, window, self, globalThis, location, top, parent, frames, getComputedStyle, __arg) => (${String(feedbackPredicate)})(__arg);
      const predSrc = ${JSON.stringify(String(feedbackPredicate))};
      const { arg, token, bindingName, armFnName, armedInitially } = payload;
      const guardKey = '__emilDoherty_' + token;
@@ -700,7 +828,7 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
        }
        ensureObserving();
        try {
-         const res = runPred(document, window, nativeGetComputedStyle, arg);
+         const res = runPred(document, window, window.self, window, window.location, window.top, window.parent, window.frames, nativeGetComputedStyle, arg);
          if (res && typeof res.then === 'function') {
            res.then((ok) => { if (ok) reportHit(); }, () => {});
          } else if (res) {
@@ -718,8 +846,8 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
          evaluateNow();
        });
      }
-     function makeFrozenStyleProxy(frozen, allowMissingCustom, state) {
-       const keys = Object.keys(frozen);
+     function makeFrozenStyleProxy(frozen, indexedKeys, allowMissingCustom, state) {
+       const hasFullIndex = Array.isArray(indexedKeys);
        return new Proxy(Object.create(null), {
          get(_target, prop) {
            if (prop === 'getPropertyValue') {
@@ -733,14 +861,38 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
              };
            }
            if (prop === 'getPropertyPriority') return () => '';
-           if (prop === 'length') return keys.length;
-           if (prop === 'item') return (idx) => keys[idx] || '';
-           if (prop === Symbol.iterator) return () => keys[Symbol.iterator]();
+           if (prop === 'length') {
+             if (!hasFullIndex) {
+               state.unverified = true;
+               return 0;
+             }
+             return indexedKeys.length;
+           }
+           if (prop === 'item') {
+             if (!hasFullIndex) {
+               state.unverified = true;
+               return () => '';
+             }
+             return (idx) => indexedKeys[idx >>> 0] || '';
+           }
+           if (prop === Symbol.iterator) {
+             if (!hasFullIndex) {
+               state.unverified = true;
+               return () => [][Symbol.iterator]();
+             }
+             return () => indexedKeys[Symbol.iterator]();
+           }
            if (prop === 'cssText') return '';
            if (prop === 'parentRule') return null;
            if (prop === 'then' || prop === 'toJSON' || typeof prop === 'symbol') return undefined;
            if (typeof prop === 'string') {
-             if (/^\\d+$/.test(prop)) return keys[Number(prop)] || '';
+             if (/^\\d+$/.test(prop)) {
+               if (!hasFullIndex) {
+                 state.unverified = true;
+                 return undefined;
+               }
+               return indexedKeys[Number(prop)];
+             }
              const k = toKebab(prop);
              if (k in frozen) return frozen[k];
              if ((docStyle && k in docStyle) || (!allowMissingCustom && k.startsWith('--'))) {
@@ -750,13 +902,44 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
            }
            return undefined;
          },
+         has(_target, prop) {
+           if (prop === 'length' || prop === 'item' || prop === Symbol.iterator || prop === 'getPropertyValue' || prop === 'getPropertyPriority') return true;
+           if (typeof prop === 'string' && /^\\d+$/.test(prop)) {
+             if (!hasFullIndex) {
+               state.unverified = true;
+               return false;
+             }
+             return Number(prop) < indexedKeys.length;
+           }
+           if (typeof prop === 'string') {
+             const k = toKebab(prop);
+             if (k in frozen) return true;
+             if ((docStyle && k in docStyle) || (!allowMissingCustom && k.startsWith('--'))) {
+               state.unverified = true;
+             }
+           }
+           return false;
+         },
+         ownKeys() {
+           if (!hasFullIndex) {
+             state.unverified = true;
+             return [];
+           }
+           return indexedKeys.map((_, idx) => String(idx));
+         },
+         getOwnPropertyDescriptor(_target, prop) {
+           if (hasFullIndex && typeof prop === 'string' && /^\\d+$/.test(prop) && Number(prop) < indexedKeys.length) {
+             return { configurable: true, enumerable: true, value: indexedKeys[Number(prop)] };
+           }
+           return undefined;
+         },
        });
      }
      function buildPreSnapshot() {
        if (!document.documentElement) return { skipped: true };
-       const snapDoc = document.implementation.createHTMLDocument(document.title);
-       const clonedRoot = snapDoc.importNode(document.documentElement, true);
-       snapDoc.replaceChild(clonedRoot, snapDoc.documentElement);
+       const rawSnapDoc = document.implementation.createHTMLDocument(document.title);
+       const clonedRoot = rawSnapDoc.importNode(document.documentElement, true);
+       rawSnapDoc.replaceChild(clonedRoot, rawSnapDoc.documentElement);
        const liveEls = [document.documentElement, ...document.documentElement.querySelectorAll('*')];
        const cloneEls = [clonedRoot, ...clonedRoot.querySelectorAll('*')];
        if (liveEls.length !== cloneEls.length || liveEls.length > MAX_SNAP_ELEMENTS) {
@@ -790,16 +973,134 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
        for (let i = 0; i < liveEls.length; i += 1) {
          liveToClone.set(liveEls[i], cloneEls[i]);
        }
+       const loc = window.location;
+       const snapHref = String(loc.href);
+       const snapOrigin = String(loc.origin);
+       const snapProtocol = String(loc.protocol);
+       const snapHost = String(loc.host);
+       const snapHostname = String(loc.hostname);
+       const snapPort = String(loc.port);
+       const snapPathname = String(loc.pathname);
+       const snapSearch = String(loc.search);
+       const snapHash = String(loc.hash);
+       const snapAncestorOrigins = loc.ancestorOrigins ? Array.from(loc.ancestorOrigins) : [];
+       const snapLocation = Object.freeze({
+         href: snapHref,
+         origin: snapOrigin,
+         protocol: snapProtocol,
+         host: snapHost,
+         hostname: snapHostname,
+         port: snapPort,
+         pathname: snapPathname,
+         search: snapSearch,
+         hash: snapHash,
+         ancestorOrigins: snapAncestorOrigins,
+         toString: () => snapHref,
+         valueOf: () => snapLocation,
+       });
+       const snapDocUrl = document.URL;
+       const snapDocUri = document.documentURI;
+       const snapBaseUri = document.baseURI;
+       const snapReferrer = document.referrer;
+       const snapDomain = document.domain;
+       const snapCookie = (() => {
+         try {
+           return document.cookie;
+         } catch {
+           return '';
+         }
+       })();
+       const snapReadyState = document.readyState;
+       const snapCharSet = document.characterSet;
+       const snapContentType = document.contentType;
+       const snapCompatMode = document.compatMode;
+       const snapVisState = document.visibilityState;
+       const snapHidden = document.hidden;
+       const snapHasFocus = typeof document.hasFocus === 'function' ? document.hasFocus() : false;
+       const snapScrollX = window.scrollX;
+       const snapScrollY = window.scrollY;
+       const snapInnerWidth = window.innerWidth;
+       const snapInnerHeight = window.innerHeight;
+       const snapOuterWidth = window.outerWidth;
+       const snapOuterHeight = window.outerHeight;
+       const snapDpr = window.devicePixelRatio;
        const snapState = { unverified: false };
        const styleMap = new WeakMap();
        const beforeStyleMap = captureBefore ? new WeakMap() : null;
        const afterStyleMap = captureAfter ? new WeakMap() : null;
+       let snapDoc;
+       let snapWin;
+       const snapGetComputedStyle = (el, pseudo) => {
+         if (!el) return makeFrozenStyleProxy(Object.create(null), null, false, snapState);
+         if (pseudo) {
+           const norm = String(pseudo).trim().toLowerCase();
+           if ((norm === ':before' || norm === '::before') && beforeStyleMap && beforeStyleMap.has(el)) {
+             const entry = beforeStyleMap.get(el);
+             return makeFrozenStyleProxy(entry.frozen, entry.indexedKeys, copyAll, snapState);
+           }
+           if ((norm === ':after' || norm === '::after') && afterStyleMap && afterStyleMap.has(el)) {
+             const entry = afterStyleMap.get(el);
+             return makeFrozenStyleProxy(entry.frozen, entry.indexedKeys, copyAll, snapState);
+           }
+           snapState.unverified = true;
+           return makeFrozenStyleProxy(Object.create(null), null, false, snapState);
+         }
+         const entry = styleMap.get(el);
+         if (!entry) {
+           snapState.unverified = true;
+           return makeFrozenStyleProxy(Object.create(null), null, false, snapState);
+         }
+         return makeFrozenStyleProxy(entry.frozen, entry.indexedKeys, copyAll, snapState);
+       };
+       snapDoc = new Proxy(rawSnapDoc, {
+         get(target, prop) {
+           if (prop === 'location') return snapLocation;
+           if (prop === 'defaultView') return snapWin;
+           if (prop === 'elementFromPoint') {
+             return () => {
+               snapState.unverified = true;
+               return null;
+             };
+           }
+           if (prop === 'elementsFromPoint') {
+             return () => {
+               snapState.unverified = true;
+               return [];
+             };
+           }
+           const val = Reflect.get(target, prop, target);
+           return typeof val === 'function' ? (...args) => val.apply(target, args.map((a) => (a === snapDoc ? target : a))) : val;
+         },
+       });
+       const snapTop = window.top === window ? null : window.top;
+       const snapParent = window.parent === window ? null : window.parent;
+       snapWin = new Proxy(window, {
+         get(target, prop) {
+           if (prop === 'document') return snapDoc;
+           if (prop === 'window' || prop === 'self' || prop === 'frames' || prop === 'globalThis') return snapWin;
+           if (prop === 'top') return snapTop === null ? snapWin : snapTop;
+           if (prop === 'parent') return snapParent === null ? snapWin : snapParent;
+           if (prop === 'location') return snapLocation;
+           if (prop === 'getComputedStyle') return snapGetComputedStyle;
+           if (prop === 'scrollX' || prop === 'pageXOffset') return snapScrollX;
+           if (prop === 'scrollY' || prop === 'pageYOffset') return snapScrollY;
+           if (prop === 'innerWidth') return snapInnerWidth;
+           if (prop === 'innerHeight') return snapInnerHeight;
+           if (prop === 'outerWidth') return snapOuterWidth;
+           if (prop === 'outerHeight') return snapOuterHeight;
+           if (prop === 'devicePixelRatio') return snapDpr;
+           const val = Reflect.get(target, prop, target);
+           return typeof val === 'function' ? val.bind(target) : val;
+         },
+       });
        const capturePseudo = (le, ce, pseudoName, map) => {
          const pcs = nativeGetComputedStyle(le, pseudoName);
          const pf = Object.create(null);
+         const pKeys = copyAll ? [] : null;
          if (copyAll) {
            for (let j = 0; j < pcs.length; j += 1) {
              const p = pcs[j];
+             pKeys.push(p);
              pf[p] = pcs.getPropertyValue(p);
            }
          }
@@ -808,7 +1109,7 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
            if (!(p in pf)) pf[p] = pcs.getPropertyValue(p);
          }
          if (!('content' in pf)) pf.content = pcs.getPropertyValue('content');
-         map.set(ce, pf);
+         map.set(ce, { frozen: pf, indexedKeys: pKeys });
        };
        let snapActiveEl = null;
        for (let i = 0; i < liveEls.length; i += 1) {
@@ -817,9 +1118,11 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
          if (le === document.activeElement) snapActiveEl = ce;
          const cs = nativeGetComputedStyle(le);
          const frozen = Object.create(null);
+         const indexedKeys = copyAll ? [] : null;
          if (copyAll) {
            for (let j = 0; j < cs.length; j += 1) {
              const p = cs[j];
+             indexedKeys.push(p);
              frozen[p] = cs.getPropertyValue(p);
            }
          }
@@ -833,7 +1136,7 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
              if (!(p in frozen)) frozen[p] = cs.getPropertyValue(p);
            }
          }
-         styleMap.set(ce, frozen);
+         styleMap.set(ce, { frozen, indexedKeys });
          if (beforeStyleMap) capturePseudo(le, ce, '::before', beforeStyleMap);
          if (afterStyleMap) capturePseudo(le, ce, '::after', afterStyleMap);
          const rect = le.getBoundingClientRect();
@@ -841,6 +1144,30 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
          Object.defineProperty(rects, 'item', { value: (idx) => rects[idx] || null });
          ce.getBoundingClientRect = () => rect;
          ce.getClientRects = () => rects;
+         try {
+           Object.defineProperty(ce, 'ownerDocument', { configurable: true, get: () => snapDoc });
+           Object.defineProperty(ce, 'baseURI', { configurable: true, get: () => snapBaseUri });
+           if (le instanceof HTMLAnchorElement || le instanceof HTMLAreaElement) {
+             const aProps = ['href', 'origin', 'protocol', 'host', 'hostname', 'port', 'pathname', 'search', 'hash'];
+             for (let ai = 0; ai < aProps.length; ai += 1) {
+               const ap = aProps[ai];
+               const av = le[ap];
+               Object.defineProperty(ce, ap, { configurable: true, get: () => av });
+             }
+           }
+           if (le instanceof HTMLFormElement) {
+             const act = le.action;
+             Object.defineProperty(ce, 'action', { configurable: true, get: () => act });
+           }
+           if ('src' in le && typeof le.src === 'string') {
+             const sVal = le.src;
+             Object.defineProperty(ce, 'src', { configurable: true, get: () => sVal });
+           }
+           if ('currentSrc' in le && typeof le.currentSrc === 'string') {
+             const csVal = le.currentSrc;
+             Object.defineProperty(ce, 'currentSrc', { configurable: true, get: () => csVal });
+           }
+         } catch {}
          try {
            if (typeof le.checkVisibility === 'function') {
              const cvBase = le.checkVisibility();
@@ -893,10 +1220,21 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
          if (le instanceof HTMLInputElement || le instanceof HTMLTextAreaElement || le instanceof HTMLSelectElement) {
            try {
              if (le instanceof HTMLInputElement && le.type === 'file') {
-               const files = le.files ? Array.from(le.files) : [];
+               let snapFiles;
+               try {
+                 const dt = new DataTransfer();
+                 if (le.files) {
+                   for (let fi = 0; fi < le.files.length; fi += 1) dt.items.add(le.files[fi]);
+                 }
+                 snapFiles = dt.files;
+               } catch {
+                 const arr = le.files ? Array.from(le.files) : [];
+                 Object.defineProperty(arr, 'item', { value: (idx) => arr[idx >>> 0] || null });
+                 snapFiles = arr;
+               }
                const fVal = le.value;
                Object.defineProperty(ce, 'value', { configurable: true, get: () => fVal });
-               Object.defineProperty(ce, 'files', { configurable: true, get: () => files });
+               Object.defineProperty(ce, 'files', { configurable: true, get: () => snapFiles });
              } else {
                const val = le.value;
                try { ce.value = val; } catch {}
@@ -905,6 +1243,11 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
                  const chk = le.checked;
                  try { ce.checked = chk; } catch {}
                  Object.defineProperty(ce, 'checked', { configurable: true, get: () => chk });
+               }
+               if (le instanceof HTMLInputElement) {
+                 const ind = le.indeterminate;
+                 try { ce.indeterminate = ind; } catch {}
+                 Object.defineProperty(ce, 'indeterminate', { configurable: true, get: () => ind });
                }
                if ('selectedIndex' in le) {
                  const idx = le.selectedIndex;
@@ -920,59 +1263,35 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
            } catch {}
          }
        }
-       const snapGetComputedStyle = (el, pseudo) => {
-         if (!el) return makeFrozenStyleProxy(Object.create(null), false, snapState);
-         if (pseudo) {
-           const norm = String(pseudo).trim().toLowerCase();
-           if ((norm === ':before' || norm === '::before') && beforeStyleMap && beforeStyleMap.has(el)) {
-             return makeFrozenStyleProxy(beforeStyleMap.get(el), copyAll, snapState);
-           }
-           if ((norm === ':after' || norm === '::after') && afterStyleMap && afterStyleMap.has(el)) {
-             return makeFrozenStyleProxy(afterStyleMap.get(el), copyAll, snapState);
-           }
-           snapState.unverified = true;
-           return makeFrozenStyleProxy(Object.create(null), false, snapState);
-         }
-         const frozen = styleMap.get(el);
-         if (!frozen) {
-           snapState.unverified = true;
-           return makeFrozenStyleProxy(Object.create(null), false, snapState);
-         }
-         return makeFrozenStyleProxy(frozen, copyAll, snapState);
-       };
-       const snapVisState = document.visibilityState;
-       const snapHidden = document.hidden;
-       const snapHasFocus = typeof document.hasFocus === 'function' ? document.hasFocus() : false;
-       const snapScrollX = window.scrollX;
-       const snapScrollY = window.scrollY;
-       const snapInnerWidth = window.innerWidth;
-       const snapInnerHeight = window.innerHeight;
-       const snapOuterWidth = window.outerWidth;
-       const snapOuterHeight = window.outerHeight;
-       const snapDpr = window.devicePixelRatio;
-       const snapWin = new Proxy(window, {
-         get(target, prop) {
-           if (prop === 'document') return snapDoc;
-           if (prop === 'getComputedStyle') return snapGetComputedStyle;
-           if (prop === 'scrollX' || prop === 'pageXOffset') return snapScrollX;
-           if (prop === 'scrollY' || prop === 'pageYOffset') return snapScrollY;
-           if (prop === 'innerWidth') return snapInnerWidth;
-           if (prop === 'innerHeight') return snapInnerHeight;
-           if (prop === 'outerWidth') return snapOuterWidth;
-           if (prop === 'outerHeight') return snapOuterHeight;
-           if (prop === 'devicePixelRatio') return snapDpr;
-           const val = Reflect.get(target, prop, target);
-           return typeof val === 'function' ? val.bind(target) : val;
-         },
-       });
        try {
-         Object.defineProperty(snapDoc, 'defaultView', { configurable: true, get: () => snapWin });
-         Object.defineProperty(snapDoc, 'activeElement', { configurable: true, get: () => snapActiveEl || snapDoc.body });
-         Object.defineProperty(snapDoc, 'visibilityState', { configurable: true, get: () => snapVisState });
-         Object.defineProperty(snapDoc, 'hidden', { configurable: true, get: () => snapHidden });
-         Object.defineProperty(snapDoc, 'hasFocus', { configurable: true, value: () => snapHasFocus });
+         Object.defineProperties(rawSnapDoc, {
+           URL: { configurable: true, get: () => snapDocUrl },
+           documentURI: { configurable: true, get: () => snapDocUri },
+           baseURI: { configurable: true, get: () => snapBaseUri },
+           referrer: { configurable: true, get: () => snapReferrer },
+           domain: { configurable: true, get: () => snapDomain },
+           cookie: { configurable: true, get: () => snapCookie },
+           readyState: { configurable: true, get: () => snapReadyState },
+           characterSet: { configurable: true, get: () => snapCharSet },
+           contentType: { configurable: true, get: () => snapContentType },
+           compatMode: { configurable: true, get: () => snapCompatMode },
+           defaultView: { configurable: true, get: () => snapWin },
+           activeElement: { configurable: true, get: () => snapActiveEl || rawSnapDoc.body },
+           visibilityState: { configurable: true, get: () => snapVisState },
+           hidden: { configurable: true, get: () => snapHidden },
+           hasFocus: { configurable: true, value: () => snapHasFocus },
+         });
        } catch {}
-       return { skipped: false, state: snapState, snapDoc, snapWin, snapGetComputedStyle };
+       return {
+         skipped: false,
+         state: snapState,
+         snapDoc,
+         snapWin,
+         snapLocation,
+         snapTop: snapTop === null ? snapWin : snapTop,
+         snapParent: snapParent === null ? snapWin : snapParent,
+         snapGetComputedStyle,
+       };
      }
      function armFromTrigger(skipPreCheck) {
        if (done || armed || arming) return;
@@ -981,7 +1300,7 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
        window.removeEventListener('message', onArmMessage, true);
        if (!skipPreCheck) {
          try {
-           const pre = runPred(document, window, nativeGetComputedStyle, arg);
+           const pre = runPred(document, window, window.self, window, window.location, window.top, window.parent, window.frames, nativeGetComputedStyle, arg);
            if (pre && typeof pre.then === 'function') {
              pre.catch(() => {});
              let snap = null;
@@ -997,7 +1316,7 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
              }
              preCheckPending = true;
              Promise.resolve()
-               .then(() => runPred(snap.snapDoc, snap.snapWin, snap.snapGetComputedStyle, arg))
+               .then(() => runPred(snap.snapDoc, snap.snapWin, snap.snapWin, snap.snapWin, snap.snapLocation, snap.snapTop, snap.snapParent, snap.snapWin, snap.snapGetComputedStyle, arg))
                .then(
                  (wasTrueOnPreDoc) => {
                    preCheckPending = false;
@@ -1019,12 +1338,7 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
                  () => {
                    preCheckPending = false;
                    if (done) return;
-                   if (snap.state.unverified) {
-                     finish('unverified_precheck');
-                     return;
-                   }
-                   if (pendingHit) finish('hit');
-                   else evaluateNow();
+                   finish('unverified_precheck');
                  },
                );
              armed = true;
