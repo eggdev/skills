@@ -23,6 +23,7 @@ In repositories I own, deliver without asking me:
 - Verify before claiming anything is live or done: confirm HTTP/service reachability for local or Tailnet servers; capture and inspect browser or SimLock (`device_list`/`device_open`/`device_screenshot`) screenshots for UI and native changes; read repository dev-login docs before asking the user for OTPs or manual logins.
 - After merging or finishing a slice, prune merged git worktrees you created and settle or clean up child tasks.
 - **Never create sidecar or duplicate repo directories, T3 projects, or deployments** (such as `*-v2`, `*-new`, `*-rewrite`, `*-sidecar`, `*-v1-archive`, `*-old`, `*-bak`, or `*-legacy`) to do work or stash an old version. Always work in the original repository directory, T3 project, and deployment name using git branches or git worktrees and move forward in git history.
+- **Never ship web-only feature PRs in multi-platform repositories** (such as Neighborhood and Fond). Every user-facing feature ships on all product platforms (web and native) in the same PR.
 
 ## Capability discovery & shared tooling
 
