@@ -10,7 +10,7 @@ Grouped into the 6 evaluation lanes used by `emil-laws-of-ux`. Every entry co-lo
 
 ### 1. Doherty Threshold
 - **Source:** `https://lawsofux.com/doherty-threshold/` | Category: Theory | Tags: usability, time
-- **Origin:** Walter J. Doherty & Ahrvind J. Thadhani (1982, "The Economic Value of Rapid Response Time", IBM Technical Report GE20-0752-0; building on Thadhani's 1981 *IBM Systems Journal* study). Set the target computer response threshold at `400ms` (replacing the older `2,000ms` standard), noting sub-`400ms` interaction keeps both human and computer in continuous rhythm.
+- **Origin:** Walter J. Doherty & Ahrvind J. Thadhani (1982, "The Economic Value of Rapid Response Time", IBM Technical Report GE20-0752-0; building on Thadhani's 1981 *IBM Systems Journal* study), which challenged the older `2,000ms` standard by showing user productivity rises sharply with subsecond (`< 1,000ms`) system response; Jon Yablonski's *Laws of UX* codifies the modern Doherty Threshold target at `400ms` so neither human nor computer waits on the other.
 - **Definition & Why:** Productivity soars when a computer and its users interact at a pace (`< 400ms`) where neither waits on the other. Past `400ms`, attention drifts toward competing thoughts and perceived control drops.
 - **Takeaways:**
   - Provide system feedback within `400ms` to hold attention and sustain productivity.

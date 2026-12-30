@@ -19,7 +19,7 @@ Play an active user governed by Carroll & Rosson's *Paradox of the Active User*:
 
 ## Hard Rules
 
-1. **Live runtime demo first.** Drive the running app with `agent-browser`, Playwright, or `simlock` at **desktop `1440x900`** (fine pointer + keyboard) and **mobile `390x844`** (coarse touch). If no runtime is reachable, mark unrun surfaces `UNVERIFIED (static-only)` and withhold any latency or flow-compliance claim.
+1. **Live runtime demo first.** Drive the running app with `agent-browser`, Playwright, or `simlock` at **desktop `1440x900`** (fine pointer + keyboard) and **mobile `390x844`** (coarse touch). Mark any unrun surface, blocked viewport/auth flow, or unsupported engine metric `UNVERIFIED (<reason>)` (for example, `UNVERIFIED (static-only)`, `UNVERIFIED (mobile auth blocked)`, or `UNVERIFIED (WebKit CLS unsupported)`) and withhold any latency or flow-compliance claim for it.
 2. **Production safety (one-way-door guard).** On production origins, run strictly **read-only, non-mutating** journeys: zero live payments, zero spam sign-ups, zero destructive writes. Run mutating sign-up, checkout, and delete flows against `dev`, preview, or isolated local stacks with disposable cleanup.
 3. **All 6 lanes, all 30 laws (unless `lane <1-6>`).** Load [references/laws-catalog.md](references/laws-catalog.md) and [references/adversarial-probes.md](references/adversarial-probes.md) on every run. Default runs score every lane and all 30 laws explicitly; `lane <1-6>` audits every law in the selected lane(s), marks unselected lanes `SKIPPED (lane-scoped)`, and still escalates any cross-lane `BLOCKER` encountered.
 4. **Evidence on every finding.** Cite the violated Law(s), measured evidence (`ms`, `px`, option count, spacing ratio, recall gap, or screenshot), exact route + DOM locator (plus `file:line` when repo source is available), and a concrete positive fix.
@@ -48,7 +48,7 @@ Load [references/adversarial-probes.md](references/adversarial-probes.md). Execu
 3. Run the Postel messy-input matrix (`"  Austin  "`, `"$1,250,000"`, mixed case/diacritics, double-click submit) and test Back/Forward + reload to prove *Working Memory* state persistence.
 4. Capture screenshots at **entry**, **worst friction point**, **value peak**, and **journey end**.
 
-**Completion criterion:** If a runtime is reachable, every scoped journey ran at both `1440x900` and `390x844` with probe JSON, messy-input outcomes, latency timings, and Entry/Friction/Peak/End screenshots saved. If no runtime is reachable (Hard Rule 1), skip live driving, inspect markup/source statically, and record `UNVERIFIED (static-only)` for runtime-only measurements before proceeding.
+**Completion criterion:** Every reachable journey and viewport (`1440x900` and `390x844`) saved probe JSON, messy-input outcomes, latency timings, and Entry/Friction/Peak/End screenshots. Any unreachable runtime, blocked viewport/auth flow, or unsupported engine metric is recorded as `UNVERIFIED (<reason>)` (inspecting markup/source statically when no runtime is reachable) before proceeding.
 
 ### Step 3 - Score All 6 UX Psychology Lanes (30 Laws)
 
@@ -63,7 +63,7 @@ Load [references/laws-catalog.md](references/laws-catalog.md) and evaluate every
 | **5. Mental Models & Input Resilience** | `Jakob's Law`, `Mental Model`, `Paradox of the Active User`, `Postel's Law` | Familiar controls unless novelty is justified; zero blocking product tours (use contextual tooltips/progressive reveal); trim/normalize human formatting |
 | **6. Journey Arc, Biases & Ethics** | `Peak-End Rule`, `Goal-Gradient Effect`, `Zeigarnik Effect`, `Serial Position Effect`, `Cognitive Bias` | Clear peak + reassuring end; wait states show progress + explanation; actionable 404/error recovery; key nav actions at start/end; zero dark patterns |
 
-**Completion criterion:** For default runs, all 6 lanes and all 30 laws carry an explicit `PASS`, `FAIL`, `N/A (reason)`, or `UNVERIFIED (static-only)` status. For `lane <1-6>`, every law in the selected lane(s) carries one of those statuses and unselected lanes are marked `SKIPPED (lane-scoped)`.
+**Completion criterion:** For default runs, all 6 lanes and all 30 laws carry an explicit `PASS`, `FAIL`, `N/A (reason)`, or `UNVERIFIED (<reason>)` status. For `lane <1-6>`, every law in the selected lane(s) carries one of those statuses and unselected lanes are marked `SKIPPED (lane-scoped)`.
 
 ### Step 4 - Triage Severity & Trace Root Cause
 
@@ -82,12 +82,12 @@ Emit five sections in order:
 1. **Verdict:**
    - `Hostile`: `>= 1` `BLOCKER`
    - `Friction-Heavy`: `0` `BLOCKER`s and `>= 1` `FRICTION`
-   - `Unverified`: `0` `BLOCKER`s, `0` `FRICTION`, and `>= 1` scoped law `UNVERIFIED (static-only)`
-   - `Needs-Polish`: `0` `BLOCKER`s, `0` `FRICTION`, `0` `UNVERIFIED`, and `>= 3` `POLISH`
-   - `Spick-and-Span`: `0` `BLOCKER`s, `0` `FRICTION`, `0` `UNVERIFIED`, and `<= 2` `POLISH`
+   - `Unverified`: `0` `BLOCKER`s, `0` `FRICTION`, and `>= 1` scoped law `UNVERIFIED (<reason>)`
+   - `Needs-Polish`: `0` `BLOCKER`s, `0` `FRICTION`, `0` scoped laws `UNVERIFIED`, and `>= 3` `POLISH`
+   - `Spick-and-Span`: `0` `BLOCKER`s, `0` `FRICTION`, `0` scoped laws `UNVERIFIED`, and `<= 2` `POLISH`
 2. **6-Lane Scorecard:** Every lane with pass/fail/N-A/unverified counts (all 30 laws on default runs; selected lane laws plus `SKIPPED (lane-scoped)` for unselected lanes on `lane <1-6>`).
 3. **Ranked Findings Table:** `Severity | Law(s) | Route / file:line | Observed Failure & Metric | Concrete Fix`.
-4. **Journey Peak-End Arc:** `Entry -> Worst Friction -> Value Peak -> End` with screenshot paths for desktop and mobile when a live runtime ran, or `UNVERIFIED (static-only - no live screenshots)` when no runtime was reachable.
+4. **Journey Peak-End Arc:** `Entry -> Worst Friction -> Value Peak -> End` with screenshot paths for each live desktop/mobile viewport that ran, marking any unrun viewport or static-only run `UNVERIFIED (<reason>: no live screenshots)`.
 5. **Repeatable Demo Recipe:** Exact command/schedule block to re-run this adversarial suite continuously (and `UNVERIFIED` hardware/auth gaps).
 
 When invoked with `+ fix`, apply root-cause fixes after Step 4 (respecting hard product invariants and ADRs), rebuild, re-run the same live probes and messy-input checks, and report before/after metrics.

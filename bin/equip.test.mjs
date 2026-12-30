@@ -150,20 +150,55 @@ test("installAllGlobal installs every discovered skill across all global harness
 });
 
 function validateSkillFrontmatter(raw, expectedName) {
-  const match = raw.match(/^---\n([\s\S]*?)\n---/);
+  const match = raw.match(/^---\n([\s\S]*?)\n---(?:\n|$)/);
   assert.ok(match, `${expectedName}: missing YAML frontmatter block`);
   const header = match[1];
+  assert.ok(header.length > 0, `${expectedName}: empty frontmatter`);
   for (const [idx, line] of header.split("\n").entries()) {
-    const kv = line.match(/^([a-z][a-z0-9-]*):\s+(\S.*)$/);
+    const kv = line.match(/^([a-z][a-z0-9-]*):[ \t]+(.+)$/);
     assert.ok(
       kv,
       `${expectedName}: frontmatter line ${idx + 1} must be a single-line 'key: value' entry (got ${JSON.stringify(line)})`,
     );
+    const key = kv[1];
     const rawVal = kv[2].trim();
-    assert.ok(
-      !/^[>|]/.test(rawVal),
-      `${expectedName}: frontmatter '${kv[1]}' must not use a YAML block scalar (> or |)`,
-    );
+    assert.ok(rawVal.length > 0, `${expectedName}: frontmatter '${key}' must not be empty`);
+    if (rawVal.startsWith('"')) {
+      let parsed;
+      try {
+        parsed = JSON.parse(rawVal);
+      } catch {
+        assert.fail(`${expectedName}: frontmatter '${key}' must be a valid single-line double-quoted string`);
+      }
+      assert.ok(
+        typeof parsed === "string" && !/[\r\n]/.test(parsed),
+        `${expectedName}: frontmatter '${key}' double-quoted value must be a single-line string`,
+      );
+    } else if (rawVal.startsWith("'")) {
+      assert.ok(
+        /^'(?:[^']|'')*'$/.test(rawVal),
+        `${expectedName}: frontmatter '${key}' must be a valid single-line single-quoted string`,
+      );
+    } else {
+      assert.ok(
+        !/^[>|&*!%@`'"\[\]{}#,\-?:]/.test(rawVal),
+        `${expectedName}: frontmatter '${key}' must be a plain scalar without YAML block, anchor, tag, collection, or comment indicators`,
+      );
+      assert.ok(
+        !/\s#/.test(rawVal),
+        `${expectedName}: frontmatter '${key}' unquoted scalar must not contain an inline YAML '# ' comment`,
+      );
+      assert.ok(
+        !/:\s|:$/.test(rawVal),
+        `${expectedName}: frontmatter '${key}' unquoted scalar must be quoted when containing ': '`,
+      );
+    }
+    if (key === "name" || key === "description") {
+      assert.ok(
+        !/^(?:null|Null|NULL|~|true|True|TRUE|false|False|FALSE)$/.test(rawVal),
+        `${expectedName}: frontmatter '${key}' must not be a YAML null or boolean literal`,
+      );
+    }
   }
   const { meta } = parseFrontmatter(raw);
   assert.equal(meta.name, expectedName, `${expectedName}: frontmatter name must match directory`);
@@ -186,18 +221,62 @@ test("every checked-in skill has a matching name and single-line description <= 
   }
 });
 
-test("validateSkillFrontmatter rejects block scalars, wrapped lines, overlong descriptions, and name mismatches", () => {
+test("validateSkillFrontmatter rejects block scalars, anchors, comments, wrapped lines, overlong descriptions, and name mismatches", () => {
   assert.throws(
     () => validateSkillFrontmatter("---\nname: demo\ndescription: >\n  folded multiline text\n---\n", "demo"),
-    /block scalar/,
+    /plain scalar/,
   );
   assert.throws(
     () => validateSkillFrontmatter("---\nname: demo\ndescription: > # comment\n\n  indented text\n---\n", "demo"),
-    /block scalar/,
+    /plain scalar/,
   );
   assert.throws(
     () => validateSkillFrontmatter("---\nname: demo\ndescription: |\n  literal multiline text\n---\n", "demo"),
-    /block scalar/,
+    /plain scalar/,
+  );
+  assert.throws(
+    () => validateSkillFrontmatter("---\nname: demo\ndescription: &desc > # comment\n---\n", "demo"),
+    /plain scalar/,
+  );
+  assert.throws(
+    () => validateSkillFrontmatter("---\nname: demo\ndescription: &desc plain text\n---\n", "demo"),
+    /plain scalar/,
+  );
+  assert.throws(
+    () => validateSkillFrontmatter("---\nname: demo\ndescription: # only a comment\n---\n", "demo"),
+    /plain scalar/,
+  );
+  assert.throws(
+    () => validateSkillFrontmatter("---\nname: demo\ndescription: hello # inline comment\n---\n", "demo"),
+    /inline YAML/,
+  );
+  assert.throws(
+    () => validateSkillFrontmatter("---\nname: demo\ndescription: !!str hello\n---\n", "demo"),
+    /plain scalar/,
+  );
+  assert.throws(
+    () => validateSkillFrontmatter("---\nname: demo\ndescription: null\n---\n", "demo"),
+    /null or boolean/,
+  );
+  assert.throws(
+    () => validateSkillFrontmatter("---\nname: demo\ndescription: ~\n---\n", "demo"),
+    /null or boolean/,
+  );
+  assert.throws(
+    () => validateSkillFrontmatter('---\nname: demo\ndescription: "ok" # trailing comment\n---\n', "demo"),
+    /double-quoted string/,
+  );
+  assert.throws(
+    () => validateSkillFrontmatter('---\nname: demo\ndescription: "unclosed\n---\n', "demo"),
+    /double-quoted string/,
+  );
+  assert.throws(
+    () => validateSkillFrontmatter("---\nname: demo\ndescription: 'unclosed\n---\n", "demo"),
+    /single-quoted string/,
+  );
+  assert.throws(
+    () => validateSkillFrontmatter("---\nname: demo\ndescription: foo: bar\n---\n", "demo"),
+    /quoted when containing/,
   );
   assert.throws(
     () => validateSkillFrontmatter("---\nname: demo\ndescription: first line\n  continuation line\n---\n", "demo"),

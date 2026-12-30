@@ -149,13 +149,22 @@ async () => {
     : null;
   const isSubmitControl = (el) =>
     (el instanceof HTMLButtonElement || el instanceof HTMLInputElement) &&
-    el.type === 'submit' &&
+    (el.type === 'submit' || el.type === 'image') &&
     !el.disabled &&
     !el.matches(':disabled') &&
     el.getAttribute('aria-disabled') !== 'true' &&
     isVisible(el);
-  const submitScope = focusedEl && focusedEl.closest('form') ? focusedEl.closest('form') : document;
-  const primarySubmit = [...submitScope.querySelectorAll('button, input')].find(isSubmitControl) || null;
+  const ownerForm =
+    focusedEl && 'form' in focusedEl
+      ? focusedEl.form
+      : focusedEl
+        ? focusedEl.closest('form')
+        : null;
+  const fallbackScope = !ownerForm && focusedEl ? focusedEl.closest('[role="form"]') || document : document;
+  const primarySubmit =
+    [...(ownerForm ? document : fallbackScope).querySelectorAll('button, input')].find(
+      (el) => isSubmitControl(el) && (ownerForm ? el.form === ownerForm : el.form === null),
+    ) || null;
   const focusToSubmitPx = focusedEl && primarySubmit
     ? (() => {
         const fc = centerOf(focusedEl.getBoundingClientRect());
@@ -197,18 +206,47 @@ async () => {
     .map((el) => ({ label: el.getAttribute('aria-label') || '(NO ARIA LABEL)' }));
 
   // Lane 4: Gestalt Proximity across wrapper-per-field, label[for], wrapping label, and aria-labelledby
+  const clipRectToAncestors = (rect, startEl, stopEl) => {
+    let left = rect.left;
+    let top = rect.top;
+    let right = rect.right;
+    let bottom = rect.bottom;
+    for (let cur = startEl; cur && cur !== stopEl.parentElement; cur = cur.parentElement) {
+      const style = window.getComputedStyle(cur);
+      if (style.clip === 'rect(0px, 0px, 0px, 0px)' || style.clipPath === 'inset(50%)' || style.clipPath === 'inset(100%)') {
+        return null;
+      }
+      if (style.overflowX !== 'visible' || style.overflowY !== 'visible') {
+        const cr = cur.getBoundingClientRect();
+        left = Math.max(left, cr.left);
+        top = Math.max(top, cr.top);
+        right = Math.min(right, cr.right);
+        bottom = Math.min(bottom, cr.bottom);
+      }
+    }
+    if (right - left <= 1 || bottom - top <= 1) return null;
+    return { left, top, right, bottom, width: right - left, height: bottom - top };
+  };
   const getLabelRect = (labelEl, controlEl) => {
-    if (!labelEl.contains(controlEl)) return labelEl.getBoundingClientRect();
+    const labelStyle = window.getComputedStyle(labelEl);
+    const hasBoxChrome =
+      !labelEl.contains(controlEl) &&
+      (parseRgba(labelStyle.backgroundColor)[3] > 0.05 ||
+        parseFloat(labelStyle.borderTopWidth) > 0 ||
+        parseFloat(labelStyle.borderBottomWidth) > 0);
+    if (hasBoxChrome) return labelEl.getBoundingClientRect();
     let left = Infinity;
     let top = Infinity;
     let right = -Infinity;
     let bottom = -Infinity;
-    const includeRect = (r) => {
+    const includeRect = (r, ownerEl) => {
       if (!(r.width > 0 && r.height > 0)) return;
-      if (r.left < left) left = r.left;
-      if (r.top < top) top = r.top;
-      if (r.right > right) right = r.right;
-      if (r.bottom > bottom) bottom = r.bottom;
+      const clipped = clipRectToAncestors(r, ownerEl, labelEl);
+      if (!clipped) return;
+      if (clipped.left < left) left = clipped.left;
+      if (clipped.top < top) top = clipped.top;
+      if (clipped.right > right) right = clipped.right;
+      if (clipped.bottom > bottom) bottom = clipped.bottom;
     };
     const walker = document.createTreeWalker(labelEl, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
     const range = document.createRange();
@@ -216,19 +254,22 @@ async () => {
     while (node) {
       if (node !== controlEl && !controlEl.contains(node)) {
         if (node.nodeType === Node.TEXT_NODE && (node.nodeValue || '').trim().length > 0) {
-          range.selectNodeContents(node);
-          for (const r of range.getClientRects()) includeRect(r);
+          if (node.parentElement && isVisible(node.parentElement)) {
+            range.selectNodeContents(node);
+            for (const r of range.getClientRects()) includeRect(r, node.parentElement);
+          }
         } else if (
           node.nodeType === Node.ELEMENT_NODE &&
           !node.contains(controlEl) &&
-          (node.tagName === 'IMG' || node.tagName === 'SVG' || node.tagName === 'svg')
+          (node.tagName === 'IMG' || node.tagName === 'SVG' || node.tagName === 'svg') &&
+          isVisible(node)
         ) {
-          includeRect(node.getBoundingClientRect());
+          includeRect(node.getBoundingClientRect(), node);
         }
       }
       node = walker.nextNode();
     }
-    if (!Number.isFinite(left)) return null;
+    if (!Number.isFinite(left)) return !labelEl.contains(controlEl) ? labelEl.getBoundingClientRect() : null;
     return { left, top, right, bottom, width: right - left, height: bottom - top };
   };
   const labelPairs = [];
@@ -380,7 +421,7 @@ async () => {
 
 ### Doherty Latency Helper (`< 400ms` Action-to-Feedback)
 
-Measure real user-perceived response time using Playwright's Node monotonic clock (`performance.now()`) after `click({ trial: true })` completes actionability checks (so animation/stability wait time is excluded and cross-document navigations never subtract timestamps from different documents). Assert that `feedbackPredicate` transitions from `false` before the click to `true` after it (never matching pre-existing text like `"Idle"` or throwing on a hidden earlier node):
+Measure real user-perceived response time using Playwright's Node monotonic clock (`performance.now()`) after `click({ trial: true })` completes actionability checks (so animation/stability wait time is excluded and cross-document navigations never subtract timestamps from different documents). Before clicking, expose a single per-page callback via `page.exposeFunction` and inject a CSP-safe watcher (built in Node with `new Function`, zero browser `eval`) driven by `MutationObserver`, `requestAnimationFrame`, and post-event microtasks so feedback rendered on an outgoing page during a pending navigation notifies Node immediately while re-attaching on `framenavigated`, `domcontentloaded`, and `load` for destination-page feedback. Assert that `feedbackPredicate` transitions from `false` before the click to `true` after it (never matching pre-existing text like `"Idle"` or throwing on a hidden earlier node):
 
 ```js
 async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, arg) {
@@ -389,29 +430,118 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
   if (alreadyTrue) {
     throw new Error('feedbackPredicate was already true before action; check for a distinct post-action state');
   }
-  const t0 = performance.now();
-  await triggerLocator.click({ noWaitAfter: true });
-  const deadline = t0 + 5000;
-  while (true) {
-    const remaining = deadline - performance.now();
-    if (remaining <= 0) {
-      throw new Error('Timed out waiting for feedbackPredicate within 5000ms');
-    }
-    try {
-      await page.waitForFunction(feedbackPredicate, arg, { polling: 'raf', timeout: remaining });
-      break;
-    } catch (err) {
-      const msg = String(err?.message || err);
-      const isNavContextError =
-        msg.includes('Execution context was destroyed') ||
-        msg.includes('Cannot find context with specified id') ||
-        msg.includes('Execution context is not available');
-      if (!isNavContextError || performance.now() >= deadline) throw err;
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    }
+
+  const bindingKey = Symbol.for('emil.dohertyBinding');
+  if (!page[bindingKey]) {
+    page[bindingKey] = (async () => {
+      const listeners = new Map();
+      const bindingName = `__emilDohertyNotify_${Math.random().toString(36).slice(2)}`;
+      await page.exposeFunction(bindingName, (token) => {
+        const fn = listeners.get(token);
+        if (fn) fn();
+      });
+      return { bindingName, listeners };
+    })();
   }
-  const ms = Math.round(performance.now() - t0);
-  return { ms, pass: ms <= 400 };
+  const { bindingName, listeners } = await page[bindingKey];
+  const token = `${Date.now()}_${Math.random().toString(36).slice(2)}`;
+  const installWatcher = new Function(
+    'payload',
+    `const predicate = (${String(feedbackPredicate)});
+     const { arg, token, bindingName } = payload;
+     const guardKey = '__emilDoherty_' + token;
+     if (window[guardKey]) return;
+     window[guardKey] = true;
+     let done = false;
+     let observing = false;
+     let obs = null;
+     const stopAt = performance.now() + 5500;
+     const cleanup = () => {
+       if (obs) obs.disconnect();
+       for (const evt of ['click', 'submit', 'input', 'change']) {
+         window.removeEventListener(evt, scheduleMicroCheck, false);
+       }
+       delete window[guardKey];
+     };
+     const finish = () => {
+       if (done) return;
+       done = true;
+       cleanup();
+       if (typeof window[bindingName] === 'function') window[bindingName](token);
+     };
+     const check = () => {
+       if (done) return;
+       if (performance.now() > stopAt) {
+         done = true;
+         cleanup();
+         return;
+       }
+       if (!observing && document.documentElement && obs) {
+         observing = true;
+         obs.observe(document.documentElement, {
+           childList: true,
+           subtree: true,
+           attributes: true,
+           characterData: true,
+         });
+       }
+       try {
+         const res = predicate(arg);
+         if (res && typeof res.then === 'function') {
+           res.then((ok) => { if (ok) finish(); }, () => {});
+         } else if (res) {
+           finish();
+           return;
+         }
+       } catch {}
+       requestAnimationFrame(check);
+     };
+     function scheduleMicroCheck() {
+       queueMicrotask(check);
+     }
+     obs = new MutationObserver(check);
+     for (const evt of ['click', 'submit', 'input', 'change']) {
+       window.addEventListener(evt, scheduleMicroCheck, false);
+     }
+     check();`,
+  );
+
+  let resolveHit;
+  let rejectHit;
+  const hitPromise = new Promise((resolve, reject) => {
+    resolveHit = resolve;
+    rejectHit = reject;
+  });
+  listeners.set(token, () => resolveHit(performance.now()));
+
+  const attachToMainFrame = () => {
+    page.evaluate(installWatcher, { arg, token, bindingName }).catch(() => {});
+  };
+  const onFrameNavigated = (frame) => {
+    if (frame === page.mainFrame()) attachToMainFrame();
+  };
+  page.on('framenavigated', onFrameNavigated);
+  page.on('domcontentloaded', attachToMainFrame);
+  page.on('load', attachToMainFrame);
+
+  const timer = setTimeout(() => {
+    rejectHit(new Error('Timed out waiting for feedbackPredicate within 5000ms'));
+  }, 5000);
+
+  try {
+    await page.evaluate(installWatcher, { arg, token, bindingName });
+    const t0 = performance.now();
+    await triggerLocator.click({ noWaitAfter: true });
+    const tHit = await hitPromise;
+    const ms = Math.round(Math.max(0, tHit - t0));
+    return { ms, pass: ms <= 400 };
+  } finally {
+    clearTimeout(timer);
+    listeners.delete(token);
+    page.off('framenavigated', onFrameNavigated);
+    page.off('domcontentloaded', attachToMainFrame);
+    page.off('load', attachToMainFrame);
+  }
 }
 ```
 
