@@ -564,7 +564,7 @@ async () => {
 
 ### Doherty Latency Helper (`< 400ms` Action-to-Feedback)
 
-Measure real user-perceived response time using Playwright's Node monotonic clock (`performance.now()`) after `click({ trial: true })` completes actionability checks (so animation/stability wait time is excluded and cross-document navigations never subtract timestamps from different documents). Before clicking, expose a single per-page callback via `page.exposeFunction` and inject a CSP-safe watcher (built in Node with `new Function`, zero browser `eval`) driven by `MutationObserver`, `requestAnimationFrame`, and post-event microtasks so feedback rendered on an outgoing page during a pending navigation notifies Node immediately while re-attaching on `framenavigated`, `domcontentloaded`, and `load` for destination-page feedback. Assert that `feedbackPredicate` transitions from `false` before the click to `true` after it (never matching pre-existing text like `"Idle"` or throwing on a hidden earlier node). Async predicates snapshot the pre-dispatch DOM (up to `20000` elements) and throw `UNVERIFIED:` if that cap is exceeded; prefer synchronous predicates on larger documents:
+Measure real user-perceived response time using Playwright's Node monotonic clock (`performance.now()`) after `click({ trial: true })` completes actionability checks (so animation/stability wait time is excluded and cross-document navigations never subtract timestamps from different documents). Before clicking, expose a single per-page callback via `page.exposeFunction` and inject a CSP-safe watcher (built in Node with `new Function`, zero browser `eval`) driven by `MutationObserver`, `requestAnimationFrame`, and post-event microtasks so feedback rendered on an outgoing page during a pending navigation notifies Node immediately while re-attaching on `framenavigated`, `domcontentloaded`, and `load` for destination-page feedback. Assert that `feedbackPredicate` transitions from `false` before the click to `true` after it (never matching pre-existing text like `"Idle"` or throwing on a hidden earlier node). Async predicates snapshot the pre-dispatch DOM (up to `5000` elements) and throw `UNVERIFIED:` if that snapshot is incomplete or that cap is exceeded; prefer synchronous predicates on larger documents:
 
 ```js
 async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, arg) {
@@ -592,12 +592,14 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
   const installWatcher = new Function(
     'payload',
     `const runPred = (document, window, getComputedStyle, __arg) => (${String(feedbackPredicate)})(__arg);
+     const predSrc = ${JSON.stringify(String(feedbackPredicate))};
      const { arg, token, bindingName, armFnName, armedInitially } = payload;
      const guardKey = '__emilDoherty_' + token;
      if (window[guardKey]) return;
      window[guardKey] = true;
      const nativeGetComputedStyle = window.getComputedStyle.bind(window);
-     const MAX_SNAP_ELEMENTS = 20000;
+     const MAX_SNAP_ELEMENTS = 5000;
+     const FULL_STYLE_SNAP_MAX = 150;
      let armed = Boolean(armedInitially);
      let arming = false;
      let preCheckPending = false;
@@ -611,17 +613,29 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
      const armEvents = ['pointerdown', 'mousedown', 'keydown', 'click'];
      const postEvents = ['click', 'submit', 'input', 'change'];
      const SNAP_STYLE_PROPS = [
-       'display', 'visibility', 'opacity', 'content-visibility', 'position',
-       'top', 'right', 'bottom', 'left', 'width', 'height',
-       'margin-top', 'margin-right', 'margin-bottom', 'margin-left',
-       'padding-top', 'padding-right', 'padding-bottom', 'padding-left',
-       'color', 'background-color', 'border-color', 'outline-color', 'fill', 'stroke',
-       'transform', 'translate', 'rotate', 'scale', 'offset-path',
+       'display', 'visibility', 'opacity', 'content-visibility', 'position', 'inset',
+       'top', 'right', 'bottom', 'left', 'width', 'height', 'min-width', 'min-height', 'max-width', 'max-height',
+       'margin', 'margin-top', 'margin-right', 'margin-bottom', 'margin-left',
+       'padding', 'padding-top', 'padding-right', 'padding-bottom', 'padding-left',
+       'color', 'background', 'background-color', 'border', 'border-color', 'border-width', 'border-style', 'border-radius',
+       'border-top-color', 'border-right-color', 'border-bottom-color', 'border-left-color',
+       'border-top-width', 'border-right-width', 'border-bottom-width', 'border-left-width',
+       'outline', 'outline-color', 'outline-width', 'outline-style', 'box-shadow', 'text-shadow', 'fill', 'stroke',
+       'transform', 'translate', 'rotate', 'scale', 'offset-path', 'filter', 'backdrop-filter',
        'overflow', 'overflow-x', 'overflow-y', 'clip', 'clip-path',
-       'pointer-events', 'cursor', 'z-index', 'font-size', 'font-weight', 'line-height', 'text-decoration'
+       'pointer-events', 'cursor', 'user-select', 'z-index',
+       'font', 'font-size', 'font-weight', 'font-style', 'line-height', 'letter-spacing', 'text-align', 'text-decoration', 'white-space',
+       'flex', 'flex-direction', 'justify-content', 'align-items', 'gap', 'grid-template-columns', 'grid-template-rows', 'transition', 'animation'
      ];
-     const toKebab = (prop) => String(prop).replace(/[A-Z]/g, (m) => '-' + m.toLowerCase());
-     const ZERO_RECT = { x: 0, y: 0, top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 };
+     const docStyle = document.documentElement ? document.documentElement.style : null;
+     const toKebab = (prop) => {
+       const s = String(prop);
+       if (s.startsWith('--')) return s;
+       if (s === 'cssFloat') return 'float';
+       const k = s.replace(/[A-Z]/g, (m) => '-' + m.toLowerCase());
+       if (docStyle && !(k in docStyle) && '-' + k in docStyle) return '-' + k;
+       return k;
+     };
      const onArmMessage = (e) => {
        if (e && e.data && e.data.__emilDohertyArm === token) {
          armFromTrigger(false);
@@ -704,6 +718,40 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
          evaluateNow();
        });
      }
+     function makeFrozenStyleProxy(frozen, allowMissingCustom, state) {
+       const keys = Object.keys(frozen);
+       return new Proxy(Object.create(null), {
+         get(_target, prop) {
+           if (prop === 'getPropertyValue') {
+             return (name) => {
+               const k = toKebab(name);
+               if (k in frozen) return frozen[k];
+               if ((docStyle && k in docStyle) || (!allowMissingCustom && k.startsWith('--'))) {
+                 state.unverified = true;
+               }
+               return '';
+             };
+           }
+           if (prop === 'getPropertyPriority') return () => '';
+           if (prop === 'length') return keys.length;
+           if (prop === 'item') return (idx) => keys[idx] || '';
+           if (prop === Symbol.iterator) return () => keys[Symbol.iterator]();
+           if (prop === 'cssText') return '';
+           if (prop === 'parentRule') return null;
+           if (prop === 'then' || prop === 'toJSON' || typeof prop === 'symbol') return undefined;
+           if (typeof prop === 'string') {
+             if (/^\\d+$/.test(prop)) return keys[Number(prop)] || '';
+             const k = toKebab(prop);
+             if (k in frozen) return frozen[k];
+             if ((docStyle && k in docStyle) || (!allowMissingCustom && k.startsWith('--'))) {
+               state.unverified = true;
+               return '';
+             }
+           }
+           return undefined;
+         },
+       });
+     }
      function buildPreSnapshot() {
        if (!document.documentElement) return { skipped: true };
        const snapDoc = document.implementation.createHTMLDocument(document.title);
@@ -714,33 +762,88 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
        if (liveEls.length !== cloneEls.length || liveEls.length > MAX_SNAP_ELEMENTS) {
          return { skipped: true };
        }
+       const copyAll = liveEls.length <= FULL_STYLE_SNAP_MAX;
+       let argText = '';
+       try {
+         argText = JSON.stringify(arg === undefined ? '' : arg) || '';
+       } catch {}
+       const sourceText = predSrc + '\\n' + argText;
+       const propSet = new Set(SNAP_STYLE_PROPS);
+       const customMatches = sourceText.match(/--[A-Za-z0-9_-]+/g);
+       if (customMatches) {
+         for (let i = 0; i < customMatches.length; i += 1) propSet.add(customMatches[i]);
+       }
+       const identMatches = sourceText.match(/[A-Za-z][A-Za-z0-9_-]*/g);
+       if (identMatches && docStyle) {
+         for (let i = 0; i < identMatches.length; i += 1) {
+           const raw = identMatches[i];
+           if (raw.length < 3 || raw.length > 64) continue;
+           if (raw === 'then' || raw === 'length' || raw === 'constructor' || raw === 'parentRule') continue;
+           const k = toKebab(raw);
+           if (k in docStyle) propSet.add(k);
+         }
+       }
+       const propsToCopy = Array.from(propSet);
+       const captureBefore = /:{1,2}before\\b/i.test(sourceText);
+       const captureAfter = /:{1,2}after\\b/i.test(sourceText);
+       const liveToClone = new WeakMap();
+       for (let i = 0; i < liveEls.length; i += 1) {
+         liveToClone.set(liveEls[i], cloneEls[i]);
+       }
+       const snapState = { unverified: false };
        const styleMap = new WeakMap();
+       const beforeStyleMap = captureBefore ? new WeakMap() : null;
+       const afterStyleMap = captureAfter ? new WeakMap() : null;
+       const capturePseudo = (le, ce, pseudoName, map) => {
+         const pcs = nativeGetComputedStyle(le, pseudoName);
+         const pf = Object.create(null);
+         if (copyAll) {
+           for (let j = 0; j < pcs.length; j += 1) {
+             const p = pcs[j];
+             pf[p] = pcs.getPropertyValue(p);
+           }
+         }
+         for (let j = 0; j < propsToCopy.length; j += 1) {
+           const p = propsToCopy[j];
+           if (!(p in pf)) pf[p] = pcs.getPropertyValue(p);
+         }
+         if (!('content' in pf)) pf.content = pcs.getPropertyValue('content');
+         map.set(ce, pf);
+       };
        let snapActiveEl = null;
        for (let i = 0; i < liveEls.length; i += 1) {
          const le = liveEls[i];
          const ce = cloneEls[i];
          if (le === document.activeElement) snapActiveEl = ce;
-         const hasNativeCV = typeof le.checkVisibility === 'function';
-         const cvBase = hasNativeCV ? le.checkVisibility() : true;
          const cs = nativeGetComputedStyle(le);
          const frozen = Object.create(null);
-         if (cvBase) {
-           for (let j = 0; j < SNAP_STYLE_PROPS.length; j += 1) {
-             const p = SNAP_STYLE_PROPS[j];
+         if (copyAll) {
+           for (let j = 0; j < cs.length; j += 1) {
+             const p = cs[j];
              frozen[p] = cs.getPropertyValue(p);
            }
-         } else {
-           frozen.display = cs.display;
-           frozen.visibility = cs.visibility;
-           frozen.opacity = cs.opacity;
-           frozen['content-visibility'] = cs.getPropertyValue('content-visibility');
          }
-         styleMap.set(ce, { frozen, cs });
-         const rect = cvBase ? le.getBoundingClientRect() : ZERO_RECT;
+         for (let j = 0; j < propsToCopy.length; j += 1) {
+           const p = propsToCopy[j];
+           if (!(p in frozen)) frozen[p] = cs.getPropertyValue(p);
+         }
+         if (!copyAll && le.style) {
+           for (let j = 0; j < le.style.length; j += 1) {
+             const p = le.style[j];
+             if (!(p in frozen)) frozen[p] = cs.getPropertyValue(p);
+           }
+         }
+         styleMap.set(ce, frozen);
+         if (beforeStyleMap) capturePseudo(le, ce, '::before', beforeStyleMap);
+         if (afterStyleMap) capturePseudo(le, ce, '::after', afterStyleMap);
+         const rect = le.getBoundingClientRect();
+         const rects = Array.from(le.getClientRects());
+         Object.defineProperty(rects, 'item', { value: (idx) => rects[idx] || null });
          ce.getBoundingClientRect = () => rect;
-         ce.getClientRects = () => (rect.width > 0 || rect.height > 0 ? [rect] : []);
+         ce.getClientRects = () => rects;
          try {
-           if (hasNativeCV) {
+           if (typeof le.checkVisibility === 'function') {
+             const cvBase = le.checkVisibility();
              const cvOp = cvBase && le.checkVisibility({ checkOpacity: true });
              const cvVis = cvBase && le.checkVisibility({ checkVisibilityCSS: true });
              const cvAuto = cvBase && le.checkVisibility({ contentVisibilityAuto: true });
@@ -752,74 +855,112 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
                return true;
              };
            }
-           const cw = cvBase ? le.clientWidth : 0;
-           const ch = cvBase ? le.clientHeight : 0;
-           const ct = cvBase ? le.clientTop : 0;
-           const cl = cvBase ? le.clientLeft : 0;
+           const cw = le.clientWidth;
+           const ch = le.clientHeight;
+           const ct = le.clientTop;
+           const cl = le.clientLeft;
+           const sw = le.scrollWidth;
+           const sh = le.scrollHeight;
+           const st = le.scrollTop;
+           const sl = le.scrollLeft;
            Object.defineProperties(ce, {
              clientWidth: { configurable: true, get: () => cw },
              clientHeight: { configurable: true, get: () => ch },
              clientTop: { configurable: true, get: () => ct },
              clientLeft: { configurable: true, get: () => cl },
+             scrollWidth: { configurable: true, get: () => sw },
+             scrollHeight: { configurable: true, get: () => sh },
+             scrollTop: { configurable: true, get: () => st },
+             scrollLeft: { configurable: true, get: () => sl },
            });
            if (le instanceof HTMLElement) {
-             const ow = cvBase ? le.offsetWidth : 0;
-             const oh = cvBase ? le.offsetHeight : 0;
-             const ot = cvBase ? le.offsetTop : 0;
-             const ol = cvBase ? le.offsetLeft : 0;
-             const hasOp = cvBase && le.offsetParent !== null;
+             const ow = le.offsetWidth;
+             const oh = le.offsetHeight;
+             const ot = le.offsetTop;
+             const ol = le.offsetLeft;
+             const it = le.innerText;
+             const opNode = le.offsetParent ? liveToClone.get(le.offsetParent) || null : null;
              Object.defineProperties(ce, {
                offsetWidth: { configurable: true, get: () => ow },
                offsetHeight: { configurable: true, get: () => oh },
                offsetTop: { configurable: true, get: () => ot },
                offsetLeft: { configurable: true, get: () => ol },
-               offsetParent: { configurable: true, get: () => (hasOp ? (snapDoc.body || clonedRoot) : null) },
+               offsetParent: { configurable: true, get: () => opNode },
+               innerText: { configurable: true, get: () => it },
              });
            }
          } catch {}
          if (le instanceof HTMLInputElement || le instanceof HTMLTextAreaElement || le instanceof HTMLSelectElement) {
            try {
-             const val = le.value;
-             Object.defineProperty(ce, 'value', { configurable: true, get: () => val });
-             if ('checked' in le) {
-               const chk = le.checked;
-               Object.defineProperty(ce, 'checked', { configurable: true, get: () => chk });
-             }
-             if ('selectedIndex' in le) {
-               const idx = le.selectedIndex;
-               Object.defineProperty(ce, 'selectedIndex', { configurable: true, get: () => idx });
-             }
-             if (le instanceof HTMLInputElement && le.files) {
-               const files = Array.from(le.files);
+             if (le instanceof HTMLInputElement && le.type === 'file') {
+               const files = le.files ? Array.from(le.files) : [];
+               const fVal = le.value;
+               Object.defineProperty(ce, 'value', { configurable: true, get: () => fVal });
                Object.defineProperty(ce, 'files', { configurable: true, get: () => files });
+             } else {
+               const val = le.value;
+               try { ce.value = val; } catch {}
+               Object.defineProperty(ce, 'value', { configurable: true, get: () => val });
+               if ('checked' in le) {
+                 const chk = le.checked;
+                 try { ce.checked = chk; } catch {}
+                 Object.defineProperty(ce, 'checked', { configurable: true, get: () => chk });
+               }
+               if ('selectedIndex' in le) {
+                 const idx = le.selectedIndex;
+                 try { ce.selectedIndex = idx; } catch {}
+                 Object.defineProperty(ce, 'selectedIndex', { configurable: true, get: () => idx });
+               }
+               if (le instanceof HTMLSelectElement) {
+                 for (let oi = 0; oi < le.options.length && oi < ce.options.length; oi += 1) {
+                   ce.options[oi].selected = le.options[oi].selected;
+                 }
+               }
              }
            } catch {}
          }
        }
        const snapGetComputedStyle = (el, pseudo) => {
-         const entry = el && !pseudo ? styleMap.get(el) : null;
-         if (!entry) return nativeGetComputedStyle(el, pseudo);
-         return new Proxy(entry.cs, {
-           get(target, prop) {
-             if (prop === 'getPropertyValue') {
-               return (name) => {
-                 const k = toKebab(name);
-                 return k in entry.frozen ? entry.frozen[k] : target.getPropertyValue(k);
-               };
-             }
-             if (typeof prop === 'string') {
-               const k = toKebab(prop);
-               if (k in entry.frozen) return entry.frozen[k];
-             }
-             const v = Reflect.get(target, prop, target);
-             return typeof v === 'function' ? v.bind(target) : v;
-           },
-         });
+         if (!el) return makeFrozenStyleProxy(Object.create(null), false, snapState);
+         if (pseudo) {
+           const norm = String(pseudo).trim().toLowerCase();
+           if ((norm === ':before' || norm === '::before') && beforeStyleMap && beforeStyleMap.has(el)) {
+             return makeFrozenStyleProxy(beforeStyleMap.get(el), copyAll, snapState);
+           }
+           if ((norm === ':after' || norm === '::after') && afterStyleMap && afterStyleMap.has(el)) {
+             return makeFrozenStyleProxy(afterStyleMap.get(el), copyAll, snapState);
+           }
+           snapState.unverified = true;
+           return makeFrozenStyleProxy(Object.create(null), false, snapState);
+         }
+         const frozen = styleMap.get(el);
+         if (!frozen) {
+           snapState.unverified = true;
+           return makeFrozenStyleProxy(Object.create(null), false, snapState);
+         }
+         return makeFrozenStyleProxy(frozen, copyAll, snapState);
        };
+       const snapVisState = document.visibilityState;
+       const snapHidden = document.hidden;
+       const snapHasFocus = typeof document.hasFocus === 'function' ? document.hasFocus() : false;
+       const snapScrollX = window.scrollX;
+       const snapScrollY = window.scrollY;
+       const snapInnerWidth = window.innerWidth;
+       const snapInnerHeight = window.innerHeight;
+       const snapOuterWidth = window.outerWidth;
+       const snapOuterHeight = window.outerHeight;
+       const snapDpr = window.devicePixelRatio;
        const snapWin = new Proxy(window, {
          get(target, prop) {
            if (prop === 'document') return snapDoc;
            if (prop === 'getComputedStyle') return snapGetComputedStyle;
+           if (prop === 'scrollX' || prop === 'pageXOffset') return snapScrollX;
+           if (prop === 'scrollY' || prop === 'pageYOffset') return snapScrollY;
+           if (prop === 'innerWidth') return snapInnerWidth;
+           if (prop === 'innerHeight') return snapInnerHeight;
+           if (prop === 'outerWidth') return snapOuterWidth;
+           if (prop === 'outerHeight') return snapOuterHeight;
+           if (prop === 'devicePixelRatio') return snapDpr;
            const val = Reflect.get(target, prop, target);
            return typeof val === 'function' ? val.bind(target) : val;
          },
@@ -827,8 +968,11 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
        try {
          Object.defineProperty(snapDoc, 'defaultView', { configurable: true, get: () => snapWin });
          Object.defineProperty(snapDoc, 'activeElement', { configurable: true, get: () => snapActiveEl || snapDoc.body });
+         Object.defineProperty(snapDoc, 'visibilityState', { configurable: true, get: () => snapVisState });
+         Object.defineProperty(snapDoc, 'hidden', { configurable: true, get: () => snapHidden });
+         Object.defineProperty(snapDoc, 'hasFocus', { configurable: true, value: () => snapHasFocus });
        } catch {}
-       return { skipped: false, snapDoc, snapWin, snapGetComputedStyle };
+       return { skipped: false, state: snapState, snapDoc, snapWin, snapGetComputedStyle };
      }
      function armFromTrigger(skipPreCheck) {
        if (done || armed || arming) return;
@@ -858,6 +1002,10 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
                  (wasTrueOnPreDoc) => {
                    preCheckPending = false;
                    if (done) return;
+                   if (snap.state.unverified) {
+                     finish('unverified_precheck');
+                     return;
+                   }
                    if (wasTrueOnPreDoc) {
                      finish('already_true');
                      return;
@@ -871,6 +1019,10 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
                  () => {
                    preCheckPending = false;
                    if (done) return;
+                   if (snap.state.unverified) {
+                     finish('unverified_precheck');
+                     return;
+                   }
                    if (pendingHit) finish('hit');
                    else evaluateNow();
                  },
@@ -1001,7 +1153,7 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
     if (event === 'unverified_precheck') {
       rejectHit(
         new Error(
-          'UNVERIFIED: pre-dispatch async DOM snapshot skipped (document exceeded 20000 elements); use a synchronous feedbackPredicate',
+          'UNVERIFIED: pre-dispatch async DOM snapshot incomplete or exceeded 5000 elements; use a synchronous feedbackPredicate',
         ),
       );
       return;
