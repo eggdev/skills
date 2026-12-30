@@ -212,21 +212,38 @@ async () => {
     const n = parseFloat(tok);
     return Number.isFinite(n) ? n : null;
   };
+  const establishesContainingBlock = (style, forPos) => {
+    if (forPos !== 'absolute' && forPos !== 'fixed') return true;
+    if (forPos === 'absolute' && style.position !== 'static') return true;
+    return (
+      (style.transform && style.transform !== 'none') ||
+      (style.perspective && style.perspective !== 'none') ||
+      (style.filter && style.filter !== 'none') ||
+      (style.backdropFilter && style.backdropFilter !== 'none') ||
+      /\b(paint|layout|strict|content)\b/.test(style.contain || '') ||
+      /\b(transform|perspective|filter)\b/.test(style.willChange || '')
+    );
+  };
   const clipRectToAncestors = (rect, startEl) => {
     let left = rect.left;
     let top = rect.top;
     let right = rect.right;
     let bottom = rect.bottom;
+    let pendingPos = 'static';
     for (let cur = startEl; cur && cur !== document.body && cur !== document.documentElement; cur = cur.parentElement) {
       const style = window.getComputedStyle(cur);
       const cr = cur.getBoundingClientRect();
-      if (style.overflowX !== 'visible') {
-        left = Math.max(left, cr.left);
-        right = Math.min(right, cr.right);
-      }
-      if (style.overflowY !== 'visible') {
-        top = Math.max(top, cr.top);
-        bottom = Math.min(bottom, cr.bottom);
+      const isCB = establishesContainingBlock(style, pendingPos);
+      if (isCB) {
+        if (style.overflowX !== 'visible') {
+          left = Math.max(left, cr.left);
+          right = Math.min(right, cr.right);
+        }
+        if (style.overflowY !== 'visible') {
+          top = Math.max(top, cr.top);
+          bottom = Math.min(bottom, cr.bottom);
+        }
+        pendingPos = style.position;
       }
       if (style.clip && style.clip !== 'auto' && (style.position === 'absolute' || style.position === 'fixed')) {
         const m = style.clip.match(/^rect\(([^)]+)\)$/);
@@ -571,7 +588,6 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
      window[guardKey] = true;
      let armed = Boolean(armedInitially);
      let arming = false;
-     let targetHandled = false;
      let done = false;
      let observing = false;
      let rafId = 0;
@@ -580,18 +596,20 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
      const stopAt = performance.now() + 6000;
      const armEvents = ['pointerdown', 'mousedown', 'keydown', 'click'];
      const postEvents = ['click', 'submit', 'input', 'change'];
-     const markTargetHandled = () => { targetHandled = true; };
+     const onArmMessage = (e) => {
+       if (e && e.data && e.data.__emilDohertyArm === token) {
+         armFromTrigger(false);
+       }
+     };
      const cleanup = () => {
        if (rafId !== 0) {
          cancelAnimationFrame(rafId);
          rafId = 0;
        }
        if (obs) obs.disconnect();
-       for (const evt of armEvents) {
-         window.removeEventListener(evt, armOnDispatch, true);
-         window.removeEventListener(evt, markTargetHandled, false);
-       }
+       for (const evt of armEvents) window.removeEventListener(evt, armOnDispatch, true);
        for (const evt of postEvents) window.removeEventListener(evt, scheduleMicroCheck, false);
+       window.removeEventListener('message', onArmMessage, true);
        delete window[guardKey];
        delete window[armFnName];
      };
@@ -659,6 +677,7 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
        if (done || armed || arming) return;
        arming = true;
        for (const evt of armEvents) window.removeEventListener(evt, armOnDispatch, true);
+       window.removeEventListener('message', onArmMessage, true);
        notify('start');
        if (!skipPreCheck) {
          try {
@@ -667,7 +686,7 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
              pre.then(
                (wasTrue) => {
                  if (done) return;
-                 if (wasTrue && !targetHandled) {
+                 if (wasTrue) {
                    finish('already_true');
                    return;
                  }
@@ -700,10 +719,8 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
        ensureObserving();
        evaluateNow();
      } else {
-       for (const evt of armEvents) {
-         window.addEventListener(evt, armOnDispatch, true);
-         window.addEventListener(evt, markTargetHandled, false);
-       }
+       window.addEventListener('message', onArmMessage, true);
+       for (const evt of armEvents) window.addEventListener(evt, armOnDispatch, true);
      }`,
   );
 
@@ -727,6 +744,13 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
       try {
         if (window.top && typeof window.top[aFn] === 'function') {
           window.top[aFn](false);
+          return;
+        }
+      } catch {}
+      try {
+        if (window.top) {
+          window.top.postMessage({ __emilDohertyArm: tk }, '*');
+          if (typeof window[bName] === 'function') window[bName](tk, 'start');
           return;
         }
       } catch {}
@@ -777,7 +801,7 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
         armDeadline(5000);
       }
       page.evaluate((fn) => {
-        if (typeof window[fn] === 'function') window[fn](false);
+        if (typeof window[fn] === 'function') window[fn](true);
       }, armFnName).catch(() => {});
       return;
     }
