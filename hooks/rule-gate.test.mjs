@@ -478,6 +478,42 @@ test("session-start: injects ONLY manifest.md (never box.md) plus bare brain/ind
   }
 });
 
+test("process integration: symlinked repo path executes rule-gate and session-start entrypoints (macOS /Volumes/Dev parity)", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "symlink-repo-test-"));
+  try {
+    const symlinkRepo = path.join(tmp, "skills-link");
+    fs.symlinkSync(repoRoot, symlinkRepo);
+    fs.writeFileSync(path.join(tmp, "manifest.md"), "# Agent Capability Manifest\n- Host: sym\n");
+
+    const rgOut = execFileSync(
+      process.execPath,
+      [path.join(symlinkRepo, "hooks", "rule-gate.mjs")],
+      {
+        input: JSON.stringify({
+          hookEventName: "PreToolUse",
+          toolCall: { name: "run_command", args: { CommandLine: "git status" } },
+        }),
+        env: { ...process.env, RULE_GATE_RULES_DIR: rulesDir, RULE_GATE_LOG_PATH: suiteTmpLog },
+        encoding: "utf8",
+      },
+    );
+    assert.deepEqual(JSON.parse(rgOut), { decision: "allow" });
+
+    const ssOut = execFileSync(
+      process.execPath,
+      [path.join(symlinkRepo, "hooks", "session-start.mjs")],
+      {
+        input: JSON.stringify({ hookEventName: "SessionStart" }),
+        env: { ...process.env, AGENT_CAPABILITIES_DIR: tmp },
+        encoding: "utf8",
+      },
+    );
+    assert.match(ssOut, /Agent Capability Manifest/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 test("codex trusted_hash: matches exact codex-rs NormalizedHookIdentity SHA-256 and updates config.toml cleanly", () => {
   assert.equal(
     computeCodexHookTrustedHash("PreToolUse", ".*", {
