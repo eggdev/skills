@@ -206,6 +206,12 @@ async () => {
     .map((el) => ({ label: el.getAttribute('aria-label') || '(NO ARIA LABEL)' }));
 
   // Lane 4: Gestalt Proximity across wrapper-per-field, label[for], wrapping label, and aria-labelledby
+  const resolveCssLen = (tok, axisSize) => {
+    if (!tok || tok === 'auto') return null;
+    if (tok.endsWith('%')) return (parseFloat(tok) / 100) * axisSize;
+    const n = parseFloat(tok);
+    return Number.isFinite(n) ? n : null;
+  };
   const clipRectToAncestors = (rect, startEl, stopEl) => {
     let left = rect.left;
     let top = rect.top;
@@ -213,16 +219,120 @@ async () => {
     let bottom = rect.bottom;
     for (let cur = startEl; cur && cur !== stopEl.parentElement; cur = cur.parentElement) {
       const style = window.getComputedStyle(cur);
-      if (style.clip === 'rect(0px, 0px, 0px, 0px)' || style.clipPath === 'inset(50%)' || style.clipPath === 'inset(100%)') {
-        return null;
-      }
+      const cr = cur.getBoundingClientRect();
       if (style.overflowX !== 'visible' || style.overflowY !== 'visible') {
-        const cr = cur.getBoundingClientRect();
         left = Math.max(left, cr.left);
         top = Math.max(top, cr.top);
         right = Math.min(right, cr.right);
         bottom = Math.min(bottom, cr.bottom);
       }
+      if (style.clip && style.clip !== 'auto' && (style.position === 'absolute' || style.position === 'fixed')) {
+        const m = style.clip.match(/^rect\(([^)]+)\)$/);
+        if (m) {
+          const parts = m[1].trim().split(/[\s,]+/).filter(Boolean);
+          if (parts.length === 4) {
+            const ct = parts[0] === 'auto' ? 0 : parseFloat(parts[0]);
+            const crr = parts[1] === 'auto' ? cr.width : parseFloat(parts[1]);
+            const cb = parts[2] === 'auto' ? cr.height : parseFloat(parts[2]);
+            const cl = parts[3] === 'auto' ? 0 : parseFloat(parts[3]);
+            if ([ct, crr, cb, cl].every(Number.isFinite)) {
+              left = Math.max(left, cr.left + cl);
+              top = Math.max(top, cr.top + ct);
+              right = Math.min(right, cr.left + crr);
+              bottom = Math.min(bottom, cr.top + cb);
+            }
+          }
+        }
+      }
+      if (style.clipPath && style.clipPath !== 'none') {
+        const cp = style.clipPath.trim();
+        const insetM = cp.match(/^inset\(([^)]+)\)/);
+        const cpRectM = !insetM && cp.match(/^rect\(([^)]+)\)/);
+        const xywhM = !insetM && !cpRectM && cp.match(/^xywh\(([^)]+)\)/);
+        if (insetM) {
+          const vals = insetM[1].split(/\bround\b/)[0].trim().split(/\s+/).filter(Boolean);
+          if (vals.length >= 1 && vals.length <= 4) {
+            const tTok = vals[0];
+            const rTok = vals.length >= 2 ? vals[1] : vals[0];
+            const bTok = vals.length >= 3 ? vals[2] : vals[0];
+            const lTok = vals.length === 4 ? vals[3] : rTok;
+            const it = resolveCssLen(tTok, cr.height);
+            const ir = resolveCssLen(rTok, cr.width);
+            const ib = resolveCssLen(bTok, cr.height);
+            const il = resolveCssLen(lTok, cr.width);
+            if ([it, ir, ib, il].every((v) => v !== null)) {
+              left = Math.max(left, cr.left + il);
+              top = Math.max(top, cr.top + it);
+              right = Math.min(right, cr.right - ir);
+              bottom = Math.min(bottom, cr.bottom - ib);
+            }
+          }
+        } else if (cpRectM) {
+          const vals = cpRectM[1].split(/\bround\b/)[0].trim().split(/[\s,]+/).filter(Boolean);
+          if (vals.length === 4) {
+            const rt = vals[0] === 'auto' ? 0 : resolveCssLen(vals[0], cr.height);
+            const rr = vals[1] === 'auto' ? cr.width : resolveCssLen(vals[1], cr.width);
+            const rb = vals[2] === 'auto' ? cr.height : resolveCssLen(vals[2], cr.height);
+            const rl = vals[3] === 'auto' ? 0 : resolveCssLen(vals[3], cr.width);
+            if ([rt, rr, rb, rl].every((v) => v !== null)) {
+              left = Math.max(left, cr.left + rl);
+              top = Math.max(top, cr.top + rt);
+              right = Math.min(right, cr.left + rr);
+              bottom = Math.min(bottom, cr.top + rb);
+            }
+          }
+        } else if (xywhM) {
+          const vals = xywhM[1].split(/\bround\b/)[0].trim().split(/\s+/).filter(Boolean);
+          if (vals.length === 4) {
+            const ix = resolveCssLen(vals[0], cr.width);
+            const iy = resolveCssLen(vals[1], cr.height);
+            const iw = resolveCssLen(vals[2], cr.width);
+            const ih = resolveCssLen(vals[3], cr.height);
+            if ([ix, iy, iw, ih].every((v) => v !== null)) {
+              left = Math.max(left, cr.left + ix);
+              top = Math.max(top, cr.top + iy);
+              right = Math.min(right, cr.left + ix + iw);
+              bottom = Math.min(bottom, cr.top + iy + ih);
+            }
+          }
+        } else if (/^circle\(([^)]*)\)/.test(cp)) {
+          const radPart = cp.match(/^circle\(([^)]*)\)/)[1].split(/\bat\b/)[0].trim();
+          const rad = radPart ? resolveCssLen(radPart, Math.min(cr.width, cr.height) / 2) : null;
+          if (rad !== null && rad <= 0.5) return null;
+        } else if (/^ellipse\(([^)]*)\)/.test(cp)) {
+          const radii = cp.match(/^ellipse\(([^)]*)\)/)[1].split(/\bat\b/)[0].trim().split(/\s+/).filter(Boolean);
+          if (radii.length >= 2) {
+            const rx = resolveCssLen(radii[0], cr.width / 2);
+            const ry = resolveCssLen(radii[1], cr.height / 2);
+            if ((rx !== null && rx <= 0.5) || (ry !== null && ry <= 0.5)) return null;
+          }
+        } else if (/^polygon\(([^)]*)\)/.test(cp)) {
+          const rawPts = cp.match(/^polygon\(([^)]*)\)/)[1].split(',').map((s) => s.trim()).filter(Boolean);
+          const pts = rawPts[0] === 'nonzero' || rawPts[0] === 'evenodd' ? rawPts.slice(1) : rawPts;
+          let minX = Infinity;
+          let minY = Infinity;
+          let maxX = -Infinity;
+          let maxY = -Infinity;
+          for (const pt of pts) {
+            const [xTok, yTok] = pt.split(/\s+/);
+            const px = resolveCssLen(xTok, cr.width);
+            const py = resolveCssLen(yTok, cr.height);
+            if (px !== null && py !== null) {
+              minX = Math.min(minX, px);
+              minY = Math.min(minY, py);
+              maxX = Math.max(maxX, px);
+              maxY = Math.max(maxY, py);
+            }
+          }
+          if (Number.isFinite(minX)) {
+            left = Math.max(left, cr.left + minX);
+            top = Math.max(top, cr.top + minY);
+            right = Math.min(right, cr.left + maxX);
+            bottom = Math.min(bottom, cr.top + maxY);
+          }
+        }
+      }
+      if (right - left <= 1 || bottom - top <= 1) return null;
     }
     if (right - left <= 1 || bottom - top <= 1) return null;
     return { left, top, right, bottom, width: right - left, height: bottom - top };
@@ -255,8 +365,12 @@ async () => {
       if (node !== controlEl && !controlEl.contains(node)) {
         if (node.nodeType === Node.TEXT_NODE && (node.nodeValue || '').trim().length > 0) {
           if (node.parentElement && isVisible(node.parentElement)) {
-            range.selectNodeContents(node);
-            for (const r of range.getClientRects()) includeRect(r, node.parentElement);
+            const ps = window.getComputedStyle(node.parentElement);
+            const textAlpha = parseRgba(ps.webkitTextFillColor || ps.color)[3];
+            if (textAlpha > 0 || parseFloat(ps.webkitTextStrokeWidth) > 0) {
+              range.selectNodeContents(node);
+              for (const r of range.getClientRects()) includeRect(r, node.parentElement);
+            }
           }
         } else if (
           node.nodeType === Node.ELEMENT_NODE &&
@@ -425,7 +539,7 @@ Measure real user-perceived response time using Playwright's Node monotonic cloc
 
 ```js
 async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, arg) {
-  await triggerLocator.click({ trial: true });
+  await triggerLocator.click({ trial: true, timeout: 5000 });
   const alreadyTrue = await page.evaluate(feedbackPredicate, arg);
   if (alreadyTrue) {
     throw new Error('feedbackPredicate was already true before action; check for a distinct post-action state');
@@ -436,9 +550,9 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
     page[bindingKey] = (async () => {
       const listeners = new Map();
       const bindingName = `__emilDohertyNotify_${Math.random().toString(36).slice(2)}`;
-      await page.exposeFunction(bindingName, (token) => {
+      await page.exposeFunction(bindingName, (token, event) => {
         const fn = listeners.get(token);
-        if (fn) fn();
+        if (fn) fn(event);
       });
       return { bindingName, listeners };
     })();
@@ -448,34 +562,39 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
   const installWatcher = new Function(
     'payload',
     `const predicate = (${String(feedbackPredicate)});
-     const { arg, token, bindingName } = payload;
+     const { arg, token, bindingName, armedInitially } = payload;
      const guardKey = '__emilDoherty_' + token;
      if (window[guardKey]) return;
      window[guardKey] = true;
+     let armed = Boolean(armedInitially);
      let done = false;
      let observing = false;
+     let rafId = 0;
+     let microScheduled = false;
      let obs = null;
-     const stopAt = performance.now() + 5500;
+     const stopAt = performance.now() + 6000;
+     const armEvents = ['pointerdown', 'mousedown', 'keydown', 'click'];
+     const postEvents = ['click', 'submit', 'input', 'change'];
      const cleanup = () => {
-       if (obs) obs.disconnect();
-       for (const evt of ['click', 'submit', 'input', 'change']) {
-         window.removeEventListener(evt, scheduleMicroCheck, false);
+       if (rafId !== 0) {
+         cancelAnimationFrame(rafId);
+         rafId = 0;
        }
+       if (obs) obs.disconnect();
+       for (const evt of armEvents) window.removeEventListener(evt, armOnDispatch, true);
+       for (const evt of postEvents) window.removeEventListener(evt, scheduleMicroCheck, false);
        delete window[guardKey];
      };
-     const finish = () => {
+     const notify = (event) => {
+       if (typeof window[bindingName] === 'function') window[bindingName](token, event);
+     };
+     const finish = (event) => {
        if (done) return;
        done = true;
        cleanup();
-       if (typeof window[bindingName] === 'function') window[bindingName](token);
+       notify(event);
      };
-     const check = () => {
-       if (done) return;
-       if (performance.now() > stopAt) {
-         done = true;
-         cleanup();
-         return;
-       }
+     const ensureObserving = () => {
        if (!observing && document.documentElement && obs) {
          observing = true;
          obs.observe(document.documentElement, {
@@ -485,62 +604,139 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
            characterData: true,
          });
        }
+     };
+     const scheduleRaf = () => {
+       if (done || !armed || rafId !== 0) return;
+       rafId = requestAnimationFrame(() => {
+         rafId = 0;
+         evaluateNow();
+       });
+     };
+     const evaluateNow = () => {
+       if (done || !armed) return;
+       if (performance.now() > stopAt) {
+         done = true;
+         cleanup();
+         return;
+       }
+       ensureObserving();
        try {
          const res = predicate(arg);
          if (res && typeof res.then === 'function') {
-           res.then((ok) => { if (ok) finish(); }, () => {});
+           res.then((ok) => { if (ok) finish('hit'); }, () => {});
          } else if (res) {
-           finish();
+           finish('hit');
            return;
          }
        } catch {}
-       requestAnimationFrame(check);
+       scheduleRaf();
      };
      function scheduleMicroCheck() {
-       queueMicrotask(check);
+       if (done || !armed || microScheduled) return;
+       microScheduled = true;
+       queueMicrotask(() => {
+         microScheduled = false;
+         evaluateNow();
+       });
      }
-     obs = new MutationObserver(check);
-     for (const evt of ['click', 'submit', 'input', 'change']) {
-       window.addEventListener(evt, scheduleMicroCheck, false);
+     function armOnDispatch(e) {
+       if (done || armed || (e && e.isTrusted === false)) return;
+       try {
+         const pre = predicate(arg);
+         if (pre && typeof pre.then !== 'function') {
+           finish('already_true');
+           return;
+         }
+       } catch {}
+       armed = true;
+       for (const evt of armEvents) window.removeEventListener(evt, armOnDispatch, true);
+       notify('start');
+       ensureObserving();
+       scheduleRaf();
      }
-     check();`,
+     obs = new MutationObserver(scheduleMicroCheck);
+     for (const evt of postEvents) window.addEventListener(evt, scheduleMicroCheck, false);
+     if (armed) {
+       ensureObserving();
+       evaluateNow();
+     } else {
+       for (const evt of armEvents) window.addEventListener(evt, armOnDispatch, true);
+     }`,
   );
 
+  let tStart = null;
+  let timer = null;
+  let settled = false;
   let resolveHit;
   let rejectHit;
   const hitPromise = new Promise((resolve, reject) => {
-    resolveHit = resolve;
-    rejectHit = reject;
+    resolveHit = (val) => {
+      if (settled) return;
+      settled = true;
+      resolve(val);
+    };
+    rejectHit = (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    };
   });
-  listeners.set(token, () => resolveHit(performance.now()));
+  hitPromise.catch(() => {});
 
-  const attachToMainFrame = () => {
-    page.evaluate(installWatcher, { arg, token, bindingName }).catch(() => {});
+  const armDeadline = (msBudget) => {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => {
+      rejectHit(new Error('Timed out waiting for feedbackPredicate within 5000ms'));
+    }, msBudget);
+  };
+
+  listeners.set(token, (event) => {
+    const now = performance.now();
+    if (event === 'start') {
+      if (tStart === null) {
+        tStart = now;
+        armDeadline(5000);
+      }
+      return;
+    }
+    if (event === 'already_true') {
+      rejectHit(new Error('feedbackPredicate became true before click dispatch'));
+      return;
+    }
+    if (event === 'hit') {
+      resolveHit(now);
+    }
+  });
+
+  const attachToNavigatedFrame = () => {
+    if (tStart !== null && !settled) {
+      page.evaluate(installWatcher, { arg, token, bindingName, armedInitially: true }).catch(() => {});
+    }
   };
   const onFrameNavigated = (frame) => {
-    if (frame === page.mainFrame()) attachToMainFrame();
+    if (frame === page.mainFrame()) attachToNavigatedFrame();
   };
   page.on('framenavigated', onFrameNavigated);
-  page.on('domcontentloaded', attachToMainFrame);
-  page.on('load', attachToMainFrame);
+  page.on('domcontentloaded', attachToNavigatedFrame);
+  page.on('load', attachToNavigatedFrame);
 
-  const timer = setTimeout(() => {
-    rejectHit(new Error('Timed out waiting for feedbackPredicate within 5000ms'));
-  }, 5000);
+  armDeadline(5000);
 
   try {
-    await page.evaluate(installWatcher, { arg, token, bindingName });
-    const t0 = performance.now();
-    await triggerLocator.click({ noWaitAfter: true });
-    const tHit = await hitPromise;
-    const ms = Math.round(Math.max(0, tHit - t0));
+    await page.evaluate(installWatcher, { arg, token, bindingName, armedInitially: false });
+    const tFallback = performance.now();
+    const clickPromise = triggerLocator.click({ noWaitAfter: true, timeout: 5000 });
+    clickPromise.catch((err) => rejectHit(err));
+    const [, tHit] = await Promise.all([clickPromise, hitPromise]);
+    const origin = tStart !== null ? tStart : tFallback;
+    const ms = Math.round(Math.max(0, tHit - origin));
     return { ms, pass: ms <= 400 };
   } finally {
-    clearTimeout(timer);
+    if (timer) clearTimeout(timer);
     listeners.delete(token);
     page.off('framenavigated', onFrameNavigated);
-    page.off('domcontentloaded', attachToMainFrame);
-    page.off('load', attachToMainFrame);
+    page.off('domcontentloaded', attachToNavigatedFrame);
+    page.off('load', attachToNavigatedFrame);
   }
 }
 ```

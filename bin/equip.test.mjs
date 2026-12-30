@@ -149,11 +149,15 @@ test("installAllGlobal installs every discovered skill across all global harness
   }
 });
 
+const YAML_NON_STRING_PLAIN_RE =
+  /^(?:null|Null|NULL|~|true|True|TRUE|false|False|FALSE|y|Y|yes|Yes|YES|n|N|no|No|NO|on|On|ON|off|Off|OFF|[+-]?(?:0|[1-9][0-9_]*)|0o[0-7_]+|0[0-7_]+|0x[0-9a-fA-F_]+|0b[01_]+|[+-]?(?:[0-9][0-9_]*)?\.[0-9_]*(?:[eE][+-]?[0-9]+)?|[+-]?[0-9][0-9_]*[eE][+-]?[0-9]+|[+-]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN)|[+-]?\d+(?::[0-5]?\d)+(?:\.\d+)?|\d{4}-\d{2}-\d{2}(?:[T \t].*)?)$/;
+
 function validateSkillFrontmatter(raw, expectedName) {
   const match = raw.match(/^---\n([\s\S]*?)\n---(?:\n|$)/);
   assert.ok(match, `${expectedName}: missing YAML frontmatter block`);
   const header = match[1];
   assert.ok(header.length > 0, `${expectedName}: empty frontmatter`);
+  const seenKeys = new Set();
   for (const [idx, line] of header.split("\n").entries()) {
     const kv = line.match(/^([a-z][a-z0-9-]*):[ \t]+(.+)$/);
     assert.ok(
@@ -161,6 +165,8 @@ function validateSkillFrontmatter(raw, expectedName) {
       `${expectedName}: frontmatter line ${idx + 1} must be a single-line 'key: value' entry (got ${JSON.stringify(line)})`,
     );
     const key = kv[1];
+    assert.ok(!seenKeys.has(key), `${expectedName}: duplicate frontmatter key '${key}'`);
+    seenKeys.add(key);
     const rawVal = kv[2].trim();
     assert.ok(rawVal.length > 0, `${expectedName}: frontmatter '${key}' must not be empty`);
     if (rawVal.startsWith('"')) {
@@ -192,14 +198,13 @@ function validateSkillFrontmatter(raw, expectedName) {
         !/:\s|:$/.test(rawVal),
         `${expectedName}: frontmatter '${key}' unquoted scalar must be quoted when containing ': '`,
       );
-    }
-    if (key === "name" || key === "description") {
       assert.ok(
-        !/^(?:null|Null|NULL|~|true|True|TRUE|false|False|FALSE)$/.test(rawVal),
-        `${expectedName}: frontmatter '${key}' must not be a YAML null or boolean literal`,
+        !YAML_NON_STRING_PLAIN_RE.test(rawVal),
+        `${expectedName}: frontmatter '${key}' unquoted scalar resolves to a non-string YAML type; quote it if literal`,
       );
     }
   }
+  assert.ok(seenKeys.has("name") && seenKeys.has("description"), `${expectedName}: missing required name/description`);
   const { meta } = parseFrontmatter(raw);
   assert.equal(meta.name, expectedName, `${expectedName}: frontmatter name must match directory`);
   assert.ok(
@@ -256,11 +261,43 @@ test("validateSkillFrontmatter rejects block scalars, anchors, comments, wrapped
   );
   assert.throws(
     () => validateSkillFrontmatter("---\nname: demo\ndescription: null\n---\n", "demo"),
-    /null or boolean/,
+    /non-string YAML type/,
   );
   assert.throws(
     () => validateSkillFrontmatter("---\nname: demo\ndescription: ~\n---\n", "demo"),
-    /null or boolean/,
+    /non-string YAML type/,
+  );
+  assert.throws(
+    () => validateSkillFrontmatter("---\nname: demo\ndescription: 123\n---\n", "demo"),
+    /non-string YAML type/,
+  );
+  assert.throws(
+    () => validateSkillFrontmatter("---\nname: demo\ndescription: 3.14\n---\n", "demo"),
+    /non-string YAML type/,
+  );
+  assert.throws(
+    () => validateSkillFrontmatter("---\nname: demo\ndescription: 0x1a\n---\n", "demo"),
+    /non-string YAML type/,
+  );
+  assert.throws(
+    () => validateSkillFrontmatter("---\nname: demo\ndescription: .inf\n---\n", "demo"),
+    /non-string YAML type/,
+  );
+  assert.throws(
+    () => validateSkillFrontmatter("---\nname: demo\ndescription: yes\n---\n", "demo"),
+    /non-string YAML type/,
+  );
+  assert.throws(
+    () => validateSkillFrontmatter("---\nname: demo\ndescription: 2026-12-30\n---\n", "demo"),
+    /non-string YAML type/,
+  );
+  assert.throws(
+    () => validateSkillFrontmatter("---\nname: demo\ndescription: first\ndescription: second\n---\n", "demo"),
+    /duplicate frontmatter key/,
+  );
+  assert.throws(
+    () => validateSkillFrontmatter("---\nname: demo\nname: demo\ndescription: ok\n---\n", "demo"),
+    /duplicate frontmatter key/,
   );
   assert.throws(
     () => validateSkillFrontmatter('---\nname: demo\ndescription: "ok" # trailing comment\n---\n', "demo"),
