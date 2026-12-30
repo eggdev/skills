@@ -117,11 +117,15 @@ test("no-git-bypass: force push blocked, lease-protected push allowed", () => {
   assert.equal(evaluate(rules, "PreToolUse", lease).length, 0);
 });
 
-test("no-sidecar-directories: blocks creating sidecar repo dirs, allows branches/worktrees/cleanup", () => {
+test("no-sidecar-directories: blocks creating sidecar repo dirs and T3 projects, allows branches/worktrees/cleanup", () => {
   for (const cmd of [
     "mkdir -p ~/dev/fond-v2",
     "mkdir /Volumes/Dev/fond-v2",
+    "cd /Volumes/Dev && mkdir fond-v2",
+    "cd ~/dev && git clone https://github.com/eggdev/fond.git fond-v2",
     "git clone https://github.com/eggdev/fond.git ~/dev/fond-v2",
+    "git worktree add ../fond-v2 -b feat/v2",
+    "rsync -a /Volumes/Dev/fond/ /Volumes/Dev/fond-new/",
     "mv /Volumes/Dev/fond /Volumes/Dev/fond-v1-archive",
     "cp -R ~/dev/neighborhood ../neighborhood-rewrite",
     "ln -s /Volumes/Dev/fond-v2 ~/dev/fond-v2",
@@ -139,6 +143,38 @@ test("no-sidecar-directories: blocks creating sidecar repo dirs, allows branches
     const targets = normalizeToolCall("Bash", { command: cmd });
     assert.equal(evaluate(rules, "PreToolUse", targets).length, 0, cmd);
   }
+
+  const badProject = normalizeToolCall("mcp_t3-code_tool_call", {
+    name: "t3_project_create",
+    arguments: { title: "fond-v2", workspaceRoot: "/Volumes/Dev/fond-v2" },
+  });
+  assert.equal(evaluate(rules, "PreToolUse", badProject)[0]?.rule.name, "no-sidecar-directories");
+
+  const badClone = normalizeToolCall("mcp_t3-code_tool_call", {
+    name: "t3_project_clone",
+    arguments: { destinationPath: "/Volumes/Dev/fond-rewrite" },
+  });
+  assert.equal(evaluate(rules, "PreToolUse", badClone)[0]?.rule.name, "no-sidecar-directories");
+
+  const goodProject = normalizeToolCall("mcp_t3-code_tool_call", {
+    name: "t3_project_create",
+    arguments: { title: "fond", workspaceRoot: "/Volumes/Dev/fond" },
+  });
+  assert.equal(evaluate(rules, "PreToolUse", goodProject).length, 0);
+});
+
+test("no-sidecar-workers: blocks -v2 worker names in wrangler config, allows canonical name", () => {
+  const bad = normalizeToolCall("Edit", {
+    file_path: "infra/cloudflare-do-sync/wrangler.jsonc",
+    new_string: '  "name": "fond-v2",',
+  });
+  assert.equal(evaluate(rules, "PreToolUse", bad)[0]?.rule.name, "no-sidecar-workers");
+
+  const good = normalizeToolCall("Edit", {
+    file_path: "infra/cloudflare-do-sync/wrangler.jsonc",
+    new_string: '  "name": "fond",',
+  });
+  assert.equal(evaluate(rules, "PreToolUse", good).length, 0);
 });
 
 test("no-lint-suppressions: nudges at PostToolUse only", () => {

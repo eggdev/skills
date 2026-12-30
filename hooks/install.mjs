@@ -60,7 +60,7 @@ const agyData = readJson(agyFile);
 
 // 1. Claude Code
 claudeData.hooks ??= {};
-const claudeMatcher = "Edit|MultiEdit|Write|NotebookEdit|Bash";
+const claudeMatcher = "Edit|MultiEdit|Write|NotebookEdit|Bash|mcp__t3-code__tool_call|mcp__t3-code__t3_project_create|mcp__t3-code__t3_project_clone";
 upsertClaudeCodex(claudeData.hooks, "PreToolUse", claudeMatcher, "rule-gate.mjs", ruleGateCmd);
 upsertClaudeCodex(claudeData.hooks, "PostToolUse", claudeMatcher, "rule-gate.mjs", ruleGateCmd);
 upsertClaudeCodex(claudeData.hooks, "SessionStart", null, "session-start.mjs", sessionStartCmd);
@@ -78,7 +78,7 @@ console.log(`wired rule-gate hooks into ${codexFile}`);
 
 // 3. Antigravity (~/.gemini/config/hooks.json + symlink into T3 provider configs)
 const agyMatcher =
-  "run_command|edit_file|write_file|write_to_file|replace_file_content|multi_replace_file_content";
+  "run_command|edit_file|write_file|write_to_file|replace_file_content|multi_replace_file_content|mcp_t3-code_tool_call|t3_project_create|t3_project_clone";
 agyData["rule-gate"] = {
   PreToolUse: [
     {
