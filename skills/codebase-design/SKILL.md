@@ -1,6 +1,6 @@
 ---
 name: codebase-design
-description: "Design deep modules, choose clean public seams, improve testability/navigability, or zoom out when stuck on architecture."
+description: "Design deep modules, choose clean public seams, hide complexity behind small interfaces, and improve testability and locality."
 ---
 
 # Codebase Design
@@ -112,7 +112,3 @@ Good interfaces make testing natural:
 
 - **Deepening a cluster given its dependencies** — see [DEEPENING.md](DEEPENING.md): dependency categories, seam discipline, and replace-don't-layer testing.
 - **Exploring alternative interfaces** — see [DESIGN-IT-TWICE.md](DESIGN-IT-TWICE.md): spin up parallel sub-agents to design the interface several radically different ways, then compare on depth, locality, and seam placement.
-
-## Zooming Out When Unfamiliar or Stuck
-
-When mapping an unfamiliar subsystem in domain vocabulary or stepping up a level after ~3 failed root-cause hypotheses, read [references/zoom-out.md](references/zoom-out.md).
