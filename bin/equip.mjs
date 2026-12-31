@@ -29,37 +29,139 @@ export function installAllGlobal(opts = {}) {
   if (opts.prune) {
     const keep = new Set(skills.map((s) => s.name));
     const pruned = pruneGlobalSkills({ home, keep });
+    syncAntigravitySurface({ home, force });
     return { results, pruned };
   }
+  syncAntigravitySurface({ home, force });
   return results;
+}
+
+function statFollowingLinks(target) {
+  try {
+    return fs.statSync(target);
+  } catch {
+    return null;
+  }
+}
+
+// Wires legacy Antigravity IDE (~/.gemini/antigravity/skills) and T3 Code
+// Antigravity provider profiles (~/.t3/userdata/providers/antigravity/*/config/skills.json)
+// to the canonical ~/.gemini/config/skills directory without duplicate copies.
+export function syncAntigravitySurface({ home = os.homedir(), force = false } = {}) {
+  const canonicalSkillsDir = path.join(home, ".gemini", "config", "skills");
+  const legacyIdeRoot = path.join(home, ".gemini", "antigravity");
+  const wired = { legacyIdeSkills: null, t3Profiles: [] };
+
+  let legacyRootStat = null;
+  try {
+    legacyRootStat = fs.lstatSync(legacyIdeRoot);
+  } catch {
+    /* absent */
+  }
+  if (legacyRootStat?.isDirectory() && statFollowingLinks(canonicalSkillsDir)?.isDirectory()) {
+    const legacySkillsPath = path.join(legacyIdeRoot, "skills");
+    wired.legacyIdeSkills = installLink("../config/skills", legacySkillsPath, { force });
+  }
+
+  const t3AgyRoot = path.join(home, ".t3", "userdata", "providers", "antigravity");
+  let profileEntries = [];
+  try {
+    profileEntries = fs.readdirSync(t3AgyRoot).sort();
+  } catch {
+    return wired;
+  }
+  const entries = [];
+  if (statFollowingLinks(canonicalSkillsDir)?.isDirectory()) {
+    entries.push({ path: canonicalSkillsDir });
+  }
+  const cliSkillsDir = path.join(home, ".gemini", "antigravity-cli", "skills");
+  if (statFollowingLinks(cliSkillsDir)?.isDirectory()) {
+    entries.push({ path: cliSkillsDir });
+  }
+  const globalManifest = path.join(home, ".gemini", "config", "skills.json");
+  const inherits = statFollowingLinks(globalManifest)?.isFile() ? [{ path: globalManifest }] : [];
+  if (entries.length === 0 && inherits.length === 0) return wired;
+
+  const expectedJson =
+    JSON.stringify({
+      ...(inherits.length > 0 ? { inherits } : {}),
+      ...(entries.length > 0 ? { entries } : {}),
+    }) + "\n";
+
+  for (const entry of profileEntries) {
+    const cfgDir = path.join(t3AgyRoot, entry, "config");
+    if (!statFollowingLinks(cfgDir)?.isDirectory()) continue;
+    const manifestPath = path.join(cfgDir, "skills.json");
+    let st = null;
+    try {
+      st = fs.lstatSync(manifestPath);
+    } catch {
+      /* absent */
+    }
+    if (st?.isSymbolicLink()) continue;
+    let current = null;
+    if (st?.isFile()) {
+      try {
+        current = fs.readFileSync(manifestPath, "utf8");
+      } catch {
+        /* rewrite below */
+      }
+    }
+    if (current !== expectedJson) {
+      fs.writeFileSync(manifestPath, expectedJson, { mode: 0o600 });
+    }
+    wired.t3Profiles.push(shortPath(manifestPath, home));
+  }
+  return wired;
 }
 
 export function pruneGlobalSkills({ home = os.homedir(), keep = new Set() } = {}) {
   const pruned = [];
   const dirs = [
-    path.join(home, ".agents", "skills"),
-    path.join(home, ".claude", "skills"),
-    path.join(home, ".codex", "skills"),
-    path.join(home, ".gemini", "config", "skills"),
-    path.join(home, ".gemini", "skills"),
-    path.join(home, ".pi", "agent", "skills"),
+    { dir: path.join(home, ".agents", "skills"), aux: false },
+    { dir: path.join(home, ".claude", "skills"), aux: false },
+    { dir: path.join(home, ".codex", "skills"), aux: false },
+    { dir: path.join(home, ".gemini", "config", "skills"), aux: false },
+    { dir: path.join(home, ".gemini", "antigravity", "skills"), aux: true },
+    { dir: path.join(home, ".gemini", "antigravity-cli", "skills"), aux: true },
+    { dir: path.join(home, ".gemini", "skills"), aux: true },
+    { dir: path.join(home, ".pi", "agent", "skills"), aux: true },
   ];
-  for (const dir of dirs) {
+  for (const { dir, aux } of dirs) {
+    let st = null;
+    try {
+      st = fs.lstatSync(dir);
+    } catch {
+      continue;
+    }
+    // Never traverse a directory-level symlink (such as ~/.gemini/antigravity/skills -> ../config/skills).
+    if (st.isSymbolicLink()) {
+      if (aux && !statFollowingLinks(dir)) {
+        fs.rmSync(dir, { force: true });
+        pruned.push(shortPath(dir, home));
+      }
+      continue;
+    }
+    if (!st.isDirectory()) continue;
     let entries = [];
     try {
       entries = fs.readdirSync(dir);
     } catch {
       continue;
     }
-    const isAuxUnusedDir =
-      dir.endsWith(path.join(".gemini", "skills")) ||
-      dir.endsWith(path.join(".pi", "agent", "skills"));
     for (const entry of entries) {
       if (entry.startsWith(".")) continue;
-      if (!isAuxUnusedDir && keep.has(entry)) continue;
+      if (!aux && keep.has(entry)) continue;
       const full = path.join(dir, entry);
       fs.rmSync(full, { recursive: true, force: true });
       pruned.push(shortPath(full, home));
+    }
+    if (aux) {
+      try {
+        if (fs.readdirSync(dir).length === 0) fs.rmdirSync(dir);
+      } catch {
+        /* non-empty (e.g. dotfiles) or already removed */
+      }
     }
   }
   return pruned;

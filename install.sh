@@ -55,9 +55,12 @@ link "$GLOBAL_AGENTS" "$HOME/.claude/CLAUDE.md" \
   "To keep your own file: move machine-local notes to ~/.config/agent-capabilities/box.md and re-run ./install.sh."
 
 if [ -d "$HOME/.t3/userdata/providers/antigravity" ]; then
-  for cfg_dir in "$HOME/.t3/userdata/providers/antigravity"/*/config; do
-    if [ -d "$cfg_dir" ]; then
-      link "$GLOBAL_AGENTS" "$cfg_dir/GEMINI.md"
+  for profile_dir in "$HOME/.t3/userdata/providers/antigravity"/*; do
+    if [ -d "$profile_dir" ]; then
+      link "$HOME/.gemini/GEMINI.md" "$profile_dir/GEMINI.md"
+    fi
+    if [ -d "$profile_dir/config" ]; then
+      link "$GLOBAL_AGENTS" "$profile_dir/config/GEMINI.md"
     fi
   done
 fi

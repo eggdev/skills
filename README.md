@@ -10,7 +10,7 @@ Canonical global instructions, transitive worker contract, mechanical rule-gate 
 | **Worker Contract** | [`home/worker.md`](home/worker.md) | `~/.agents/worker.md` (12-line transitive operator contract read on delegated kickoffs) |
 | **Capability Manifest** | [`bin/refresh-capabilities.mjs`](bin/refresh-capabilities.mjs) + [`hooks/session-start.mjs`](hooks/session-start.mjs) | `~/.config/agent-capabilities/manifest.md` (+ bare `brain/index.md` links when present in `cwd`; never double-injects `box.md`) |
 | **Mechanical Rule Gate** | [`rules/`](rules/) + [`hooks/rule-gate.mjs`](hooks/rule-gate.mjs) | `~/.agents/rules` + `PreToolUse`/`PostToolUse` hooks in Antigravity, Codex (auto-synced `trusted_hash` in `~/.codex/config.toml`), and Claude Code |
-| **Global Skills (70)** | [`skills/`](skills/) | `~/.agents/skills` (linked across `~/.codex/skills`, `~/.gemini/config/skills`, `~/.claude/skills`; curated 12-skill subset in `~/.pi/agent/settings.json`) |
+| **Global Skills (70)** | [`skills/`](skills/) | `~/.agents/skills` (linked across `~/.gemini/config/skills`, legacy `~/.gemini/antigravity/skills`, `~/.t3/userdata/providers/antigravity/*/config/skills.json`, `~/.codex/skills`, `~/.claude/skills`; curated 12-skill subset in `~/.pi/agent/settings.json`) |
 | **Repo-Scoped Packs** | [`packs/`](packs/) (`neon` for `eggdev/neighborhood`, `architecture`, `refactoring/prune-tests`) | Project-scoped (never auto-loaded globally on Turn 0) |
 
 ## Global Skills (`skills/` — 70 total)
@@ -31,4 +31,4 @@ cd ~/dev/skills
 ./install.sh
 ```
 
-`./install.sh` is idempotent across macOS (`dev-hub`) and Linux (`spark-27d2`): it refreshes `manifest.md`, builds `~/.agents/AGENTS.md`, links `~/.agents/worker.md`, equips and prunes global skills, syncs `~/.pi/agent/`, wires hooks (including automatic Codex `trusted_hash` updates), and runs the full test suite (`npm test`).
+`./install.sh` is idempotent across macOS (`dev-hub`, `MacBook Pro`) and Linux (`spark-27d2`): it refreshes `manifest.md`, builds `~/.agents/AGENTS.md`, links `~/.agents/worker.md`, equips and prunes global skills across every Antigravity surface (`~/.gemini/config/skills`, legacy `~/.gemini/antigravity/skills` migration, and T3 Code Antigravity provider `skills.json`), syncs `~/.pi/agent/`, wires hooks (including automatic Codex `trusted_hash` updates), and runs the full test suite (`npm test`). After syncing skills while an agent session is already open, run `/skills reload` in `agy` CLI or refresh the Antigravity provider in T3 Code (`Settings > Providers > Refresh`) to update slash-command menus immediately.

@@ -4,7 +4,13 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { discoverSkills, installAllGlobal, installSkill, secondaryTargets } from "./equip.mjs";
+import {
+  discoverSkills,
+  installAllGlobal,
+  installSkill,
+  secondaryTargets,
+  syncAntigravitySurface,
+} from "./equip.mjs";
 import { parseFrontmatter } from "../hooks/rule-gate.mjs";
 
 function makeTempSkill(root, name = "demo-skill") {
@@ -144,6 +150,77 @@ test("installAllGlobal installs every discovered skill across all global harness
     assert.ok(!fs.existsSync(path.join(home, ".agents", "skills", "retired-skill")));
     assert.ok(!fs.existsSync(path.join(home, ".pi", "agent", "skills", "emil-old")));
     assert.ok(fs.existsSync(path.join(home, ".agents", "skills", "alpha-skill", "SKILL.md")));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("prune + syncAntigravitySurface migrates legacy ~/.gemini/antigravity/skills, cleans aux dirs, wires T3 skills.json, and never traverses symlinks", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "equip-agy-"));
+  try {
+    const home = path.join(tmp, "home");
+    const customSkillsDir = path.join(tmp, "repo", "skills");
+    for (const name of ["alpha-skill", "emil-get-creative"]) {
+      const dir = path.join(customSkillsDir, name);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, "SKILL.md"), `---\nname: ${name}\ndescription: test\n---\n`);
+    }
+
+    // Seed stale standalone copies in legacy Antigravity IDE and auxiliary CLI dirs, plus a T3 profile config dir.
+    const legacySkillCopy = path.join(home, ".gemini", "antigravity", "skills", "emil-get-creative");
+    fs.mkdirSync(legacySkillCopy, { recursive: true });
+    fs.writeFileSync(
+      path.join(legacySkillCopy, "SKILL.md"),
+      "---\nname: emil-get-creative\ndescription: stale\ndisable-model-invocation: true\n---\n",
+    );
+    fs.mkdirSync(path.join(home, ".gemini", "antigravity", "skills", "stale-only"), { recursive: true });
+    fs.mkdirSync(path.join(home, ".gemini", "skills", "cli-stale"), { recursive: true });
+    fs.mkdirSync(path.join(home, ".gemini", "antigravity-cli", "skills", "agy-cli-stale"), { recursive: true });
+
+    const t3CfgDir = path.join(
+      home,
+      ".t3",
+      "userdata",
+      "providers",
+      "antigravity",
+      "ac0a3dfd6dddb20962cecff6ee5fe65e19d3923be20e52c5ab52ff877f7e4c32",
+      "config",
+    );
+    fs.mkdirSync(t3CfgDir, { recursive: true });
+
+    const first = installAllGlobal({ home, skillsDir: customSkillsDir, prune: true });
+    assert.equal(first.results.length, 2);
+    assert.ok(first.pruned.includes("~/.gemini/antigravity/skills/emil-get-creative"));
+    assert.ok(first.pruned.includes("~/.gemini/antigravity/skills/stale-only"));
+    assert.ok(first.pruned.includes("~/.gemini/skills/cli-stale"));
+    assert.ok(first.pruned.includes("~/.gemini/antigravity-cli/skills/agy-cli-stale"));
+
+    // Empty aux dirs were removed; legacy ~/.gemini/antigravity/skills was migrated to ../config/skills symlink.
+    assert.ok(!fs.existsSync(path.join(home, ".gemini", "skills")));
+    assert.ok(!fs.existsSync(path.join(home, ".gemini", "antigravity-cli", "skills")));
+    const legacySkillsLink = path.join(home, ".gemini", "antigravity", "skills");
+    assert.ok(fs.lstatSync(legacySkillsLink).isSymbolicLink());
+    assert.equal(fs.readlinkSync(legacySkillsLink), "../config/skills");
+    assert.ok(fs.existsSync(path.join(legacySkillsLink, "emil-get-creative", "SKILL.md")));
+    assert.ok(
+      !fs
+        .readFileSync(path.join(legacySkillsLink, "emil-get-creative", "SKILL.md"), "utf8")
+        .includes("disable-model-invocation"),
+    );
+
+    // T3 Antigravity provider profile config/skills.json matches T3's canonical byte format.
+    const t3SkillsJson = path.join(t3CfgDir, "skills.json");
+    assert.equal(
+      fs.readFileSync(t3SkillsJson, "utf8"),
+      JSON.stringify({ entries: [{ path: path.join(home, ".gemini", "config", "skills") }] }) + "\n",
+    );
+
+    // Second idempotent prune run MUST NOT traverse ~/.gemini/antigravity/skills -> ../config/skills and delete live skills!
+    const second = installAllGlobal({ home, skillsDir: customSkillsDir, prune: true });
+    assert.deepEqual(second.pruned, []);
+    assert.ok(fs.existsSync(path.join(home, ".gemini", "config", "skills", "alpha-skill", "SKILL.md")));
+    assert.ok(fs.existsSync(path.join(home, ".gemini", "config", "skills", "emil-get-creative", "SKILL.md")));
+    assert.equal(syncAntigravitySurface({ home, force: true }).legacyIdeSkills, "unchanged");
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
