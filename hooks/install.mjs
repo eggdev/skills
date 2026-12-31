@@ -3,6 +3,7 @@
 //   ~/.claude/settings.json  (Claude Code)
 //   ~/.codex/hooks.json      (Codex CLI) + ~/.codex/config.toml trusted_hash
 //   ~/.gemini/config/hooks.json (+ ~/.t3/userdata/providers/antigravity/*/config/hooks.json)
+//   ~/.pi/agent/extensions/rule-gate.js (Pi / Spark Local extension)
 // Idempotent: existing entries for these scripts are replaced; everything else is preserved.
 
 import crypto from "node:crypto";
@@ -272,6 +273,33 @@ export function runInstallHooks({ customHome = home } = {}) {
       }
       fs.symlinkSync(agyFile, dest);
       console.log(`linked ${dest} -> ${agyFile}`);
+    }
+  }
+
+  // 4. Pi (~/.pi/agent/extensions/rule-gate.js -> managed ESM re-export of hooks/pi-rule-gate.mjs)
+  const piExtSrc = path.join(repoRoot, "hooks", "pi-rule-gate.mjs");
+  if (fs.existsSync(piExtSrc)) {
+    const piExtDir = path.join(customHome, ".pi", "agent", "extensions");
+    const piExtDest = path.join(piExtDir, "rule-gate.js");
+    const marker = "// Managed by eggdev/skills hooks/install.mjs";
+    const shim = `${marker}\nexport { default } from ${JSON.stringify(piExtSrc)};\n`;
+    fs.mkdirSync(piExtDir, { recursive: true });
+    let existing = null;
+    try {
+      const st = fs.lstatSync(piExtDest);
+      if (st.isSymbolicLink()) {
+        fs.rmSync(piExtDest);
+      } else {
+        existing = fs.readFileSync(piExtDest, "utf8");
+      }
+    } catch {
+      /* absent */
+    }
+    if (existing !== null && !existing.startsWith(marker)) {
+      console.warn(`skipped ${piExtDest}: exists and is not managed by hooks/install.mjs`);
+    } else if (existing !== shim) {
+      fs.writeFileSync(piExtDest, shim);
+      console.log(`wired Pi rule-gate extension into ${piExtDest} -> ${piExtSrc}`);
     }
   }
 }

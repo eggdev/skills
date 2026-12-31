@@ -23,6 +23,7 @@ import {
   runInstallHooks,
   syncCodexConfigTrustedHashes,
 } from "./install.mjs";
+import piRuleGate from "./pi-rule-gate.mjs";
 
 const repoRoot = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const rulesDir = path.join(repoRoot, "rules");
@@ -681,4 +682,229 @@ test("codex trusted_hash: matches exact codex-rs NormalizedHookIdentity SHA-256 
   );
   assert.match(updated, /trusted_hash = "sha256:keepme"/);
   assert.doesNotMatch(updated, /sha256:stale/);
+});
+
+test("process integration E2E: two-step Antigravity turn relays PostToolUse nudge to PreInvocation and blocks unlinked suppressions at PreToolUse", () => {
+  const tmpLog = path.join(os.tmpdir(), `rule-gate-e2e-${process.pid}-${Date.now()}.jsonl`);
+  const convId = `conv-e2e-${process.pid}-${Date.now()}`;
+  const hookScript = path.join(repoRoot, "hooks", "rule-gate.mjs");
+  const env = {
+    ...process.env,
+    RULE_GATE_RULES_DIR: rulesDir,
+    RULE_GATE_LOG_PATH: tmpLog,
+    RULE_GATE_DISABLE: "0",
+  };
+
+  try {
+    // Step 1: Antigravity PostToolUse triggers a nudge rule -> preserves tool output ({}) and queues nudge on disk
+    const postRaw = execFileSync(process.execPath, [hookScript], {
+      input: JSON.stringify({
+        hookEventName: "PostToolUse",
+        conversationId: convId,
+        toolCall: {
+          id: "tc-post-1",
+          name: "edit_file",
+          args: {
+            Path: "src/Dashboard.tsx",
+            Replacement: "useEffect(() => { setTotal(items.length); }, [items]);",
+          },
+        },
+      }),
+      env,
+      encoding: "utf8",
+    });
+    assert.deepEqual(JSON.parse(postRaw), {});
+
+    // Step 2: Subsequent Antigravity PreInvocation subprocess consumes and emits the queued nudge
+    const preInvRaw = execFileSync(process.execPath, [hookScript], {
+      input: JSON.stringify({
+        hookEventName: "PreInvocation",
+        conversationId: convId,
+        invocationNum: 1,
+      }),
+      env,
+      encoding: "utf8",
+    });
+    const preInvOut = JSON.parse(preInvRaw);
+    assert.deepEqual(Object.keys(preInvOut), ["injectSteps"]);
+    assert.equal(preInvOut.injectSteps.length, 1);
+    const nudgeMsg = preInvOut.injectSteps[0].systemMessage.systemMessage;
+    assert.match(nudgeMsg, /react-no-unnecessary-effects/);
+    assert.match(nudgeMsg, /src\/Dashboard\.tsx/);
+
+    // Step 3: Next PreInvocation sees an empty queue (consumed once)
+    const drainedRaw = execFileSync(process.execPath, [hookScript], {
+      input: JSON.stringify({
+        hookEventName: "PreInvocation",
+        conversationId: convId,
+        invocationNum: 2,
+      }),
+      env,
+      encoding: "utf8",
+    });
+    assert.deepEqual(JSON.parse(drainedRaw), {});
+
+    // Step 4: Antigravity PreToolUse subprocess blocks an unlinked suppression with deny + root-cause hint
+    const agyDenyRaw = execFileSync(process.execPath, [hookScript], {
+      input: JSON.stringify({
+        hookEventName: "PreToolUse",
+        conversationId: convId,
+        toolCall: {
+          id: "tc-pre-1",
+          name: "write_file",
+          args: {
+            Path: "src/unsafe.ts",
+            Content: fx("// ", "@ts-ignore\nexport const v = 1;"),
+          },
+        },
+      }),
+      env,
+      encoding: "utf8",
+    });
+    const agyDenyOut = JSON.parse(agyDenyRaw);
+    assert.equal(agyDenyOut.decision, "deny");
+    assert.match(agyDenyOut.reason, /no-unlinked-suppressions/);
+    assert.match(agyDenyOut.reason, /Root-cause fix for `@ts-ignore`/);
+
+    // Step 5: Claude/Codex PostToolUse subprocess returns decision: "block" for nudge rules,
+    // and PreToolUse denies unlinked line-level lint suppressions.
+    const claudePostRaw = execFileSync(process.execPath, [hookScript], {
+      input: JSON.stringify({
+        hook_event_name: "PostToolUse",
+        session_id: `sess-${convId}`,
+        tool_name: "Edit",
+        tool_input: {
+          file_path: "src/Card.tsx",
+          new_string: "useEffect(() => { setOpen(true); }, [active]);",
+        },
+      }),
+      env,
+      encoding: "utf8",
+    });
+    const claudePostOut = JSON.parse(claudePostRaw);
+    assert.equal(claudePostOut.decision, "block");
+    assert.match(claudePostOut.reason, /react-no-unnecessary-effects/);
+
+    const claudePreRaw = execFileSync(process.execPath, [hookScript], {
+      input: JSON.stringify({
+        hook_event_name: "PreToolUse",
+        session_id: `sess-${convId}`,
+        tool_name: "Edit",
+        tool_input: {
+          file_path: "src/app.ts",
+          new_string: fx("// ", "eslint-disable-next-line no-console"),
+        },
+      }),
+      env,
+      encoding: "utf8",
+    });
+    const claudePreOut = JSON.parse(claudePreRaw);
+    assert.equal(claudePreOut.hookSpecificOutput.permissionDecision, "deny");
+    assert.match(claudePreOut.hookSpecificOutput.permissionDecisionReason, /no-lint-suppressions/);
+
+    const hits = fs.readFileSync(tmpLog, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    assert.equal(hits.length, 4);
+  } finally {
+    fs.rmSync(tmpLog, { force: true });
+    fs.rmSync(path.join(os.tmpdir(), "rule-gate", `${convId}.json`), { force: true });
+    fs.rmSync(path.join(os.tmpdir(), "rule-gate", `pending-${convId}.json`), { force: true });
+    fs.rmSync(path.join(os.tmpdir(), "rule-gate", `sess-${convId}.json`), { force: true });
+  }
+});
+
+test("pi extension: enforces PreToolUse block and PostToolUse nudge for Pi bash/edit/write tools and is wired by install.mjs", () => {
+  const tmpLog = path.join(os.tmpdir(), `rule-gate-pi-${process.pid}-${Date.now()}.jsonl`);
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "rule-gate-pi-home-"));
+  const prevLog = process.env.RULE_GATE_LOG_PATH;
+  const prevDir = process.env.RULE_GATE_RULES_DIR;
+  process.env.RULE_GATE_LOG_PATH = tmpLog;
+  process.env.RULE_GATE_RULES_DIR = rulesDir;
+
+  const handlers = new Map();
+  const fakePi = {
+    on(eventName, fn) {
+      handlers.set(eventName, fn);
+    },
+  };
+  const sessionId = `pi-sess-${process.pid}-${Date.now()}`;
+  const ctx = {
+    cwd: repoRoot,
+    sessionManager: { getSessionId: () => sessionId },
+  };
+
+  try {
+    piRuleGate(fakePi);
+    assert.ok(handlers.has("tool_call"));
+    assert.ok(handlers.has("tool_result"));
+
+    // 1. Pi `edit` tool (edits[].newText) with unlinked suppression is blocked
+    const editBlocked = handlers.get("tool_call")(
+      {
+        toolName: "edit",
+        input: {
+          path: "src/service.ts",
+          edits: [{ oldText: "x", newText: fx("// ", "@ts-ignore\nconst a = 1;") }],
+        },
+      },
+      ctx,
+    );
+    assert.equal(editBlocked?.block, true);
+    assert.match(editBlocked?.reason, /no-unlinked-suppressions/);
+
+    // 2. Pi lowercase `bash` tool with git push --force is blocked
+    const bashBlocked = handlers.get("tool_call")(
+      {
+        toolName: "bash",
+        input: { command: "git push origin main --force" },
+      },
+      ctx,
+    );
+    assert.equal(bashBlocked?.block, true);
+    assert.match(bashBlocked?.reason, /no-git-bypass/);
+
+    // 3. Clean Pi `write` tool is allowed (returns undefined)
+    const cleanAllowed = handlers.get("tool_call")(
+      {
+        toolName: "write",
+        input: { path: "src/clean.ts", content: "export const ok = true;\n" },
+      },
+      ctx,
+    );
+    assert.equal(cleanAllowed, undefined);
+
+    // 4. Pi `tool_result` appends nudge without wiping existing tool output
+    const nudged = handlers.get("tool_result")(
+      {
+        toolName: "edit",
+        input: {
+          path: "src/Panel.tsx",
+          edits: [{ oldText: "a", newText: "useEffect(() => { setX(1); }, [props]);" }],
+        },
+        content: [{ type: "text", text: "Updated src/Panel.tsx" }],
+      },
+      ctx,
+    );
+    assert.equal(nudged?.content?.length, 2);
+    assert.equal(nudged.content[0].text, "Updated src/Panel.tsx");
+    assert.match(nudged.content[1].text, /react-no-unnecessary-effects/);
+
+    // 5. Telemetry logged with harness: "pi"
+    const hits = fs.readFileSync(tmpLog, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    assert.equal(hits.length, 3);
+    assert.ok(hits.every((h) => h.harness === "pi"));
+
+    // 6. hooks/install.mjs writes managed ~/.pi/agent/extensions/rule-gate.js -> hooks/pi-rule-gate.mjs
+    runInstallHooks({ customHome: tmpHome });
+    const piShim = path.join(tmpHome, ".pi", "agent", "extensions", "rule-gate.js");
+    const shimSrc = fs.readFileSync(piShim, "utf8");
+    assert.match(shimSrc, /Managed by eggdev\/skills hooks\/install\.mjs/);
+    assert.ok(shimSrc.includes(path.join(repoRoot, "hooks", "pi-rule-gate.mjs")));
+  } finally {
+    fs.rmSync(tmpLog, { force: true });
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+    fs.rmSync(path.join(os.tmpdir(), "rule-gate", `${sessionId}.json`), { force: true });
+    process.env.RULE_GATE_LOG_PATH = prevLog;
+    if (prevDir === undefined) delete process.env.RULE_GATE_RULES_DIR;
+    else process.env.RULE_GATE_RULES_DIR = prevDir;
+  }
 });
