@@ -76,12 +76,11 @@ async () => {
     st.overflowY !== 'visible' ||
     Number(st.opacity) < 1 ||
     Boolean(st.filter && st.filter !== 'none') ||
-    Boolean(st.backdropFilter && st.backdropFilter !== 'none') ||
+    Boolean((st.backdropFilter && st.backdropFilter !== 'none') || (st.webkitBackdropFilter && st.webkitBackdropFilter !== 'none')) ||
     Boolean(st.clipPath && st.clipPath !== 'none') ||
-    Boolean(st.maskImage && st.maskImage !== 'none') ||
+    Boolean((st.maskImage && st.maskImage !== 'none') || (st.webkitMaskImage && st.webkitMaskImage !== 'none')) ||
     Boolean(st.mixBlendMode && st.mixBlendMode !== 'normal') ||
     st.isolation === 'isolate' ||
-    /\b(paint|layout|strict|content)\b/.test(st.contain || '') ||
     Boolean(st.clip && st.clip !== 'auto' && (st.position === 'absolute' || st.position === 'fixed'));
   const establishesContainingBlock = (style, forPos, cur, pendingEl) => {
     if (forPos !== 'absolute' && forPos !== 'fixed') return true;
