@@ -85,7 +85,3 @@ Rank new mechanical checks by the actual slop categories that dominated the audi
 4. **Type-assertion & type-aware lint ratchets** — ban `as` casts in tooling/scripts as well as product code, and ratchet type-aware checks (`no-unnecessary-condition`, `no-floating-promises`).
 5. **Test & silent-catch lint rules** — ban tautological/conditional-only/existence-only tests, test sleeps/retries, and empty or constant-returning silent catches.
 6. **Domain invariant checks** — turn recurring `REAL_BUG` classes (e.g., missing tenant predicates on DB writes, unlocked transactional updates) into static AST or repo-scanner checks.
-
-## Consumer-Evidence Cleanup (`converge`)
-
-When executing authorized dead-code or complexity cleanup after an audit, apply the consumer-tracing protocol in [references/converge.md](references/converge.md).
