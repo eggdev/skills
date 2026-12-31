@@ -57,24 +57,52 @@ async () => {
     const n = parseFloat(tok);
     return Number.isFinite(n) ? n : null;
   };
+  const REPLACED_TAGS = new Set([
+    'IMG', 'INPUT', 'TEXTAREA', 'SELECT', 'BUTTON', 'CANVAS',
+    'VIDEO', 'AUDIO', 'IFRAME', 'OBJECT', 'EMBED', 'METER', 'PROGRESS',
+  ]);
+  const isTransformable = (el, st) => {
+    if (st.display === 'contents' || st.display === 'table-column' || st.display === 'table-column-group') {
+      return false;
+    }
+    if (st.display === 'inline') {
+      if (el.namespaceURI === 'http://www.w3.org/2000/svg') return true;
+      return REPLACED_TAGS.has(el.tagName);
+    }
+    return true;
+  };
+  const forcesFlatGrouping = (st) =>
+    st.overflowX !== 'visible' ||
+    st.overflowY !== 'visible' ||
+    Number(st.opacity) < 1 ||
+    Boolean(st.filter && st.filter !== 'none') ||
+    Boolean(st.backdropFilter && st.backdropFilter !== 'none') ||
+    Boolean(st.clipPath && st.clipPath !== 'none') ||
+    Boolean(st.maskImage && st.maskImage !== 'none') ||
+    Boolean(st.mixBlendMode && st.mixBlendMode !== 'normal') ||
+    st.isolation === 'isolate' ||
+    /\b(paint|layout|strict|content)\b/.test(st.contain || '') ||
+    Boolean(st.clip && st.clip !== 'auto' && (st.position === 'absolute' || st.position === 'fixed'));
   const establishesContainingBlock = (style, forPos, cur, pendingEl) => {
     if (forPos !== 'absolute' && forPos !== 'fixed') return true;
     if (forPos === 'absolute' && pendingEl instanceof HTMLElement && pendingEl.offsetParent !== null) {
       return pendingEl.offsetParent === cur;
     }
     if (forPos === 'absolute' && style.position !== 'static') return true;
+    const canTransform = isTransformable(cur, style);
     return (
-      (style.transform && style.transform !== 'none') ||
-      (style.translate && style.translate !== 'none') ||
-      (style.rotate && style.rotate !== 'none') ||
-      (style.scale && style.scale !== 'none') ||
-      (style.offsetPath && style.offsetPath !== 'none') ||
+      (canTransform && style.transform && style.transform !== 'none') ||
+      (canTransform && style.translate && style.translate !== 'none') ||
+      (canTransform && style.rotate && style.rotate !== 'none') ||
+      (canTransform && style.scale && style.scale !== 'none') ||
+      (canTransform && style.offsetPath && style.offsetPath !== 'none') ||
       (style.perspective && style.perspective !== 'none') ||
       (style.filter && style.filter !== 'none') ||
       (style.backdropFilter && style.backdropFilter !== 'none') ||
       style.contentVisibility === 'auto' ||
       /\b(paint|layout|strict|content)\b/.test(style.contain || '') ||
-      /\b(transform|translate|rotate|scale|offset-path|perspective|filter|backdrop-filter|contain)\b/.test(style.willChange || '')
+      (canTransform && /\b(transform|translate|rotate|scale|offset-path)\b/.test(style.willChange || '')) ||
+      /\b(perspective|filter|backdrop-filter|contain)\b/.test(style.willChange || '')
     );
   };
   const OVERFLOW_IGNORED_DISPLAY = new Set([
@@ -91,54 +119,58 @@ async () => {
     for (let c = el; c && c.nodeType === 1; c = c.parentElement) chain.push(c);
     chain.reverse();
     let m = new DOMMatrix();
+    let parentPreserves3D = false;
     for (const node of chain) {
       const st = window.getComputedStyle(node);
       if (st.display === 'contents') continue;
-      if (st.rotate && st.rotate !== 'none') {
-        const parts = st.rotate.trim().split(/\s+/);
-        const toDeg = (tok) => {
-          const n = parseFloat(tok);
-          if (!Number.isFinite(n)) return 0;
-          if (tok.endsWith('rad')) return (n * 180) / Math.PI;
-          if (tok.endsWith('turn')) return n * 360;
-          if (tok.endsWith('grad')) return n * 0.9;
-          return n;
-        };
-        if (parts.length === 1) {
-          m = m.rotate(toDeg(parts[0]));
-        } else if (parts.length === 2) {
-          const axis = parts[0].toLowerCase();
-          const deg = toDeg(parts[1]);
-          if (axis === 'x') m = m.rotateAxisAngle(1, 0, 0, deg);
-          else if (axis === 'y') m = m.rotateAxisAngle(0, 1, 0, deg);
-          else m = m.rotate(deg);
-        } else if (parts.length >= 4) {
-          m = m.rotateAxisAngle(parseFloat(parts[0]) || 0, parseFloat(parts[1]) || 0, parseFloat(parts[2]) || 0, toDeg(parts[3]));
+      if (!parentPreserves3D) {
+        m = new DOMMatrix([m.a, m.b, m.c, m.d, 0, 0]);
+      }
+      const canTransform = isTransformable(node, st);
+      if (canTransform) {
+        if (st.rotate && st.rotate !== 'none') {
+          const parts = st.rotate.trim().split(/\s+/);
+          const toDeg = (tok) => {
+            const n = parseFloat(tok);
+            if (!Number.isFinite(n)) return 0;
+            if (tok.endsWith('rad')) return (n * 180) / Math.PI;
+            if (tok.endsWith('turn')) return n * 360;
+            if (tok.endsWith('grad')) return n * 0.9;
+            return n;
+          };
+          if (parts.length === 1) {
+            m = m.rotate(toDeg(parts[0]));
+          } else if (parts.length === 2) {
+            const axis = parts[0].toLowerCase();
+            const deg = toDeg(parts[1]);
+            if (axis === 'x') m = m.rotateAxisAngle(1, 0, 0, deg);
+            else if (axis === 'y') m = m.rotateAxisAngle(0, 1, 0, deg);
+            else m = m.rotate(deg);
+          } else if (parts.length >= 4) {
+            m = m.rotateAxisAngle(parseFloat(parts[0]) || 0, parseFloat(parts[1]) || 0, parseFloat(parts[2]) || 0, toDeg(parts[3]));
+          }
+        }
+        if (st.scale && st.scale !== 'none') {
+          const parts = st.scale.trim().split(/\s+/);
+          const parseScale = (tok) => {
+            const n = parseFloat(tok);
+            if (!Number.isFinite(n)) return 1;
+            return tok.endsWith('%') ? n / 100 : n;
+          };
+          const sx = parseScale(parts[0]);
+          const sy = parts.length >= 2 ? parseScale(parts[1]) : sx;
+          const sz = parts.length >= 3 ? parseScale(parts[2]) : 1;
+          m = m.scale(sx, sy, sz);
+        }
+        if (st.transform && st.transform !== 'none') {
+          try {
+            m = m.multiply(new DOMMatrix(st.transform));
+          } catch {}
         }
       }
-      if (st.scale && st.scale !== 'none') {
-        const parts = st.scale.trim().split(/\s+/);
-        const parseScale = (tok) => {
-          const n = parseFloat(tok);
-          if (!Number.isFinite(n)) return 1;
-          return tok.endsWith('%') ? n / 100 : n;
-        };
-        const sx = parseScale(parts[0]);
-        const sy = parts.length >= 2 ? parseScale(parts[1]) : sx;
-        const sz = parts.length >= 3 ? parseScale(parts[2]) : 1;
-        m = m.scale(sx, sy, sz);
-      }
-      if (st.transform && st.transform !== 'none') {
-        try {
-          m = m.multiply(new DOMMatrix(st.transform));
-        } catch {}
-      }
+      parentPreserves3D = canTransform && st.transformStyle === 'preserve-3d' && !forcesFlatGrouping(st);
     }
-    m.e = 0;
-    m.f = 0;
-    m.m41 = 0;
-    m.m42 = 0;
-    return m;
+    return new DOMMatrix([m.a, m.b, m.c, m.d, 0, 0]);
   };
   const clipRectToAncestors = (rect, startEl) => {
     let left = rect.left;
