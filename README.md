@@ -1,6 +1,6 @@
 # Skills & Agent Harness Policy (`@eggdev/skills`)
 
-Canonical global instructions, transitive worker contract, mechanical rule-gate hooks, capability manifest generator, and curated 24-skill core across **Antigravity**, **Codex**, and **Pi (`qwen` / Spark Local)**.
+Canonical global instructions, transitive worker contract, mechanical rule-gate hooks, capability manifest generator, and curated 25-skill core across **Antigravity**, **Codex**, and **Pi (`qwen` / Spark Local)**.
 
 ## Architecture
 
@@ -10,15 +10,15 @@ Canonical global instructions, transitive worker contract, mechanical rule-gate 
 | **Worker Contract** | [`home/worker.md`](home/worker.md) | `~/.agents/worker.md` (12-line transitive operator contract read on delegated kickoffs) | `0 B` until delegated |
 | **Capability Manifest** | [`bin/refresh-capabilities.mjs`](bin/refresh-capabilities.mjs) + [`hooks/session-start.mjs`](hooks/session-start.mjs) | `~/.config/agent-capabilities/manifest.md` (+ bare `brain/index.md` links when present in `cwd`; never double-injects `box.md`) | `~1.5 KB` |
 | **Mechanical Rule Gate** | [`rules/`](rules/) + [`hooks/rule-gate.mjs`](hooks/rule-gate.mjs) | `~/.agents/rules` + `PreToolUse`/`PostToolUse` hooks in Antigravity, Codex (auto-synced `trusted_hash` in `~/.codex/config.toml`), and Claude Code | `0 B` until tripped |
-| **Curated Global Skills (24)** | [`skills/`](skills/) | `~/.agents/skills` (linked across `~/.codex/skills`, `~/.gemini/config/skills`, `~/.claude/skills`; curated 12-skill subset in `~/.pi/agent/settings.json`) | `~4.3 KB` frontmatter |
+| **Curated Global Skills (25)** | [`skills/`](skills/) | `~/.agents/skills` (linked across `~/.codex/skills`, `~/.gemini/config/skills`, `~/.claude/skills`; curated 12-skill subset in `~/.pi/agent/settings.json`) | `~4.3 KB` frontmatter |
 | **Opt-In Stack Packs** | [`packs/`](packs/) (`neon`, `one`, `nx`, `refactoring`, `architecture`) | Project-scoped on demand (never auto-loaded globally on Turn 0) | `0 B` globally |
 
-## Curated 24 Global Skills (`skills/`)
+## Curated 25 Global Skills (`skills/`)
 
 - **Engineering, Verification & Fleet Coordination (10):**
   [`agent-browser`](skills/agent-browser/), [`codebase-design`](skills/codebase-design/) (+ `references/zoom-out.md`), [`council`](skills/council/), [`effect-4`](skills/effect-4/), [`grilling`](skills/grilling/), [`how`](skills/how/), [`simlock`](skills/simlock/), [`slop-audit`](skills/slop-audit/) (+ `references/converge.md`), [`t3-board`](skills/t3-board/), [`tdd`](skills/tdd/) (+ `references/prune-tests.md`).
-- **UI & Design Engineering Core (14):**
-  [`emil-ask-emil`](skills/emil-ask-emil/) (router + 36 progressive-disclosure guides in `references/*.md`), [`emil-component-design`](skills/emil-component-design/), [`emil-design-foundations`](skills/emil-design-foundations/), [`emil-fix-layout-shift`](skills/emil-fix-layout-shift/), [`emil-forms-and-inputs`](skills/emil-forms-and-inputs/), [`emil-prep-for-prod`](skills/emil-prep-for-prod/), [`emil-product-thinking`](skills/emil-product-thinking/), [`emil-prototype`](skills/emil-prototype/), [`emil-touch-and-accessibility`](skills/emil-touch-and-accessibility/), [`emil-ui-polish`](skills/emil-ui-polish/), [`emil-ui-review`](skills/emil-ui-review/), [`emil-unslop-code`](skills/emil-unslop-code/), [`emil-unslop-writing`](skills/emil-unslop-writing/), [`emil-writing-skills`](skills/emil-writing-skills/).
+- **UI & Design Engineering Core (15):**
+  [`emil-ask-emil`](skills/emil-ask-emil/) (router + 36 progressive-disclosure guides in `references/*.md`), [`emil-component-design`](skills/emil-component-design/), [`emil-design-foundations`](skills/emil-design-foundations/), [`emil-fix-layout-shift`](skills/emil-fix-layout-shift/), [`emil-forms-and-inputs`](skills/emil-forms-and-inputs/), [`emil-laws-of-ux`](skills/emil-laws-of-ux/), [`emil-prep-for-prod`](skills/emil-prep-for-prod/), [`emil-product-thinking`](skills/emil-product-thinking/), [`emil-prototype`](skills/emil-prototype/), [`emil-touch-and-accessibility`](skills/emil-touch-and-accessibility/), [`emil-ui-polish`](skills/emil-ui-polish/), [`emil-ui-review`](skills/emil-ui-review/), [`emil-unslop-code`](skills/emil-unslop-code/), [`emil-unslop-writing`](skills/emil-unslop-writing/), [`emil-writing-skills`](skills/emil-writing-skills/).
 
 Business/strategy and personal workflow skills (`founder-*`, `aeo-strategist`, `i-have-adhd`, `socratic-tutor`) live in Hermes (`~/.hermes/skills/` on `dev-hub`) rather than coding-agent contexts.
 
