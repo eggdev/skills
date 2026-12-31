@@ -219,6 +219,7 @@ const EDIT_TOOLS = new Set([
 const WRITE_TOOLS = new Set(["Write", "write", "create_file", "write_file", "write_to_file"]);
 const BASH_TOOLS = new Set([
   "Bash",
+  "bash",
   "shell",
   "local_shell",
   "shell_command",
@@ -301,16 +302,17 @@ export function normalizeToolCall(toolName, toolInput) {
     const filePath = ti.Path ?? ti.TargetFile ?? ti.file_path ?? ti.notebook_path ?? ti.path;
     let text = "";
     if (Array.isArray(ti.Edits)) {
-      text = ti.Edits.map((e) => e?.Replacement ?? e?.new_string ?? "").join("\n");
+      text = ti.Edits.map((e) => e?.Replacement ?? e?.new_string ?? e?.newText ?? "").join("\n");
     } else if (Array.isArray(ti.ReplacementChunks)) {
       text = ti.ReplacementChunks.map((e) => e?.ReplacementContent ?? "").join("\n");
     } else if (Array.isArray(ti.edits)) {
-      text = ti.edits.map((e) => e?.new_string ?? e?.Replacement ?? "").join("\n");
+      text = ti.edits.map((e) => e?.new_string ?? e?.newText ?? e?.Replacement ?? "").join("\n");
     } else {
       text = String(
         ti.Replacement ??
           ti.ReplacementContent ??
           ti.new_string ??
+          ti.newText ??
           ti.new_source ??
           ti.new_str ??
           "",
@@ -557,7 +559,7 @@ export function runHook(input) {
   if (violations.length === 0) return noop;
 
   logHits(violations, {
-    harness: isAntigravity ? "antigravity" : "claude-codex",
+    harness: input?.harness ?? (isAntigravity ? "antigravity" : "claude-codex"),
     phase,
   });
 
