@@ -1,6 +1,6 @@
 ---
 description: "Block unlinked @ts-nocheck, @ts-ignore, biome-ignore, oxlint-disable, and file-wide eslint-disable comments unless paired with an external https:// issue or spec URL."
-condition: "(?m)^(?![^\\n]*https://)(?:\\s*\\{?(?://|/\\*)|[^\\n\"'`]*[;{}()]\\s*(?://|/\\*))\\s*(?:@ts-nocheck\\b|@ts-ignore\\b|biome-ignore\\b|oxlint-disable(?:-next-line|-line)?\\b)|^(?![^\\n]*https://)\\s*/\\*\\s*eslint-disable\\b"
+condition: "(?m)^(?![^\\n]*https://)(?:\\s*\\{?(?://|/\\*)|[^\\n\"'`]*[;{}()]\\s*(?://|/\\*))\\s*(?:@ts-nocheck\\b|@ts-ignore\\b|biome-ignore\\b|oxlint-disable(?:-next-line|-line)?\\b)|^(?![^\\n]*https://)\\s*/\\*\\s*eslint-disable(?!-(?:next-line|line)\\b)\\b"
 scope: "tool:edit(*.ts), tool:write(*.ts), tool:edit(*.tsx), tool:write(*.tsx), tool:edit(*.js), tool:write(*.js), tool:edit(*.jsx), tool:write(*.jsx), tool:edit(*.mjs), tool:write(*.mjs), tool:edit(*.cjs), tool:write(*.cjs)"
 tier: block
 interruptMode: always

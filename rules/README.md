@@ -37,10 +37,10 @@ instead, not just what is forbidden.
 
 ## Tiers
 
-| Tier | Semantics | Claude Code / Codex | omp |
-|---|---|---|---|
-| `block` | The tool call is denied; the rule body is the reason. | PreToolUse deny | TTSR stream interrupt |
-| `nudge` | The change lands; the rule body is fed back to the agent once per session. | PostToolUse feedback | TTSR tool reminder |
+| Tier | Semantics | Claude Code / Codex | Antigravity | omp |
+|---|---|---|---|---|
+| `block` | The tool call is denied; the rule body is the reason. | PreToolUse deny | PreToolUse deny | TTSR stream interrupt |
+| `nudge` | The change lands; the rule body is fed back to the agent once per session. | PostToolUse feedback | PostToolUse queue -> PreInvocation systemMessage | TTSR tool reminder |
 
 Reserve `block` for rules with near-zero false positives. A wrong block wastes
 an agent turn; a wrong nudge costs almost nothing. Rules that need judgment

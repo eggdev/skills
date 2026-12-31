@@ -342,10 +342,54 @@ export function evaluate(rules, phase, targets) {
 }
 
 // "once per session" memory for nudge rules, mirroring omp's repeatMode: once.
-function firedStatePath(sessionId) {
+function stateDir() {
   const dir = path.join(os.tmpdir(), "rule-gate");
   fs.mkdirSync(dir, { recursive: true });
-  return path.join(dir, `${String(sessionId).replace(/[^\w-]/g, "_")}.json`);
+  return dir;
+}
+
+function safeSessionKey(sessionId) {
+  return String(sessionId).replace(/[^\w-]/g, "_");
+}
+
+function firedStatePath(sessionId) {
+  return path.join(stateDir(), `${safeSessionKey(sessionId)}.json`);
+}
+
+function pendingNudgePath(sessionId) {
+  return path.join(stateDir(), `pending-${safeSessionKey(sessionId)}.json`);
+}
+
+function enqueuePendingNudge(sessionId, message) {
+  if (!sessionId || !message) return;
+  const file = pendingNudgePath(sessionId);
+  let pending = [];
+  try {
+    const existing = JSON.parse(fs.readFileSync(file, "utf8"));
+    if (Array.isArray(existing)) pending = existing;
+  } catch {
+    /* empty queue */
+  }
+  if (!pending.includes(message)) pending.push(message);
+  try {
+    fs.writeFileSync(file, JSON.stringify(pending));
+  } catch {
+    /* fail open */
+  }
+}
+
+function drainPendingNudges(sessionId) {
+  if (!sessionId) return [];
+  const file = pendingNudgePath(sessionId);
+  let pending = [];
+  try {
+    const existing = JSON.parse(fs.readFileSync(file, "utf8"));
+    if (Array.isArray(existing)) pending = existing.filter((m) => typeof m === "string" && m.trim());
+    fs.rmSync(file, { force: true });
+  } catch {
+    return [];
+  }
+  return pending;
 }
 
 function filterAlreadyFired(violations, sessionId) {
@@ -397,6 +441,36 @@ function suppressionRootCauseHint(text) {
   return "\n\nRoot-cause fix for file-wide `eslint-disable`: remove the blanket file mute and fix the reported rule violation at its call site.";
 }
 
+function lintSuppressionRootCauseHint(text) {
+  const src = String(text ?? "");
+  const unlinkedLine = src
+    .split(/\r?\n/)
+    .find(
+      (line) =>
+        !line.includes("https://") &&
+        /(?:\/\/|\/\*)\s*eslint-disable-(?:next-line|line)\b|#\s*type:\s*ignore\b|#\s*noqa\b|#\s*rubocop:disable\b|\/\/\s*nolint\b|#!?\[allow\(/.test(
+          line,
+        ),
+    );
+  if (!unlinkedLine) return "";
+  if (/(?:\/\/|\/\*)\s*eslint-disable-(?:next-line|line)\b/.test(unlinkedLine)) {
+    return "\n\nRoot-cause fix for `eslint-disable-next-line`/`eslint-disable-line`: resolve the underlying ESLint finding directly in code, or cite an external `https://...` issue/spec URL on the suppression line.";
+  }
+  if (/#\s*type:\s*ignore\b/.test(unlinkedLine)) {
+    return "\n\nRoot-cause fix for `type: ignore`: fix the Python type annotation or narrow the value instead of muting the type checker, or cite an external `https://...` issue URL on the line.";
+  }
+  if (/#\s*noqa\b/.test(unlinkedLine)) {
+    return "\n\nRoot-cause fix for `noqa`: fix the underlying Python lint defect (import order, unused binding, or line structure) directly, or cite an external `https://...` issue URL on the line.";
+  }
+  if (/#\s*rubocop:disable\b/.test(unlinkedLine)) {
+    return "\n\nRoot-cause fix for `rubocop:disable`: refactor the Ruby code to satisfy the RuboCop rule directly, or cite an external `https://...` issue URL on the line.";
+  }
+  if (/\/\/\s*nolint\b/.test(unlinkedLine)) {
+    return "\n\nRoot-cause fix for `nolint`: handle the Go linter finding directly (check errors, simplify logic), or cite an external `https://...` issue URL on the line.";
+  }
+  return "\n\nRoot-cause fix for Rust `allow(...)`: remove the dead/unused item or satisfy the Rust/Clippy lint directly, or cite an external `https://...` issue URL on the same line.";
+}
+
 function formatReason(violations, phase) {
   const parts = violations.map(({ rule, target }) => {
     const where = target.filePath ? ` in ${target.filePath}` : "";
@@ -404,10 +478,14 @@ function formatReason(violations, phase) {
       phase === "PreToolUse"
         ? `Blocked by rule "${rule.name}"${where}. Rewrite the change so it complies; do not attempt to bypass the rule.`
         : `Rule "${rule.name}" flagged this change${where}. Address it now if the flag is correct; if it is a false positive, say why and continue.`;
-    const hint =
-      phase === "PreToolUse" && rule.name === "no-unlinked-suppressions"
-        ? suppressionRootCauseHint(target.text)
-        : "";
+    let hint = "";
+    if (phase === "PreToolUse") {
+      if (rule.name === "no-unlinked-suppressions") {
+        hint = suppressionRootCauseHint(target.text);
+      } else if (rule.name === "no-lint-suppressions") {
+        hint = lintSuppressionRootCauseHint(target.text);
+      }
+    }
     return `${head}\n\n${rule.body}${hint}`;
   });
   return parts.join("\n\n---\n\n");
@@ -447,6 +525,22 @@ function logHits(violations, { harness, phase }) {
 export function runHook(input) {
   const isAntigravity = typeof input?.hookEventName === "string";
   const phase = isAntigravity ? input.hookEventName : input?.hook_event_name;
+
+  // Antigravity PreInvocation drains nudges queued by PostToolUse without touching tool output.
+  if (isAntigravity && phase === "PreInvocation") {
+    const pending = drainPendingNudges(input.conversationId);
+    if (pending.length === 0) return {};
+    return {
+      injectSteps: [
+        {
+          systemMessage: {
+            systemMessage: pending.join("\n\n---\n\n"),
+          },
+        },
+      ],
+    };
+  }
+
   if (phase !== "PreToolUse" && phase !== "PostToolUse") {
     return isAntigravity ? {} : null;
   }
@@ -467,19 +561,22 @@ export function runHook(input) {
     phase,
   });
 
+  const reason = formatReason(violations, phase);
+
   if (isAntigravity) {
     if (phase === "PreToolUse") {
       return {
         decision: "deny",
-        reason: formatReason(violations, phase),
+        reason,
       };
     }
     // Antigravity PostToolUse only supports `overwriteResult` (which wipes tool output).
-    // Telemetry is recorded above; return `{}` to preserve tool output untouched.
+    // Queue the nudge for the immediately following PreInvocation hook so tool output
+    // stays intact and zero PostToolUse warnings are dropped.
+    enqueuePendingNudge(sessionId, reason);
     return {};
   }
 
-  const reason = formatReason(violations, phase);
   if (phase === "PreToolUse") {
     return {
       hookSpecificOutput: {
