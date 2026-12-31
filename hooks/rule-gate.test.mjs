@@ -18,7 +18,11 @@ import {
   runHook,
 } from "./rule-gate.mjs";
 import { runSessionStart } from "./session-start.mjs";
-import { computeCodexHookTrustedHash, syncCodexConfigTrustedHashes } from "./install.mjs";
+import {
+  computeCodexHookTrustedHash,
+  runInstallHooks,
+  syncCodexConfigTrustedHashes,
+} from "./install.mjs";
 
 const repoRoot = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const rulesDir = path.join(repoRoot, "rules");
@@ -71,7 +75,8 @@ test("repo rules load with conditions and tiers", () => {
   assert.ok(names.includes("no-unlinked-suppressions"));
   assert.equal(rules.find((r) => r.name === "no-internal-mocks").tier, "block");
   assert.equal(rules.find((r) => r.name === "no-unlinked-suppressions").tier, "block");
-  assert.equal(rules.find((r) => r.name === "no-lint-suppressions").tier, "nudge");
+  assert.equal(rules.find((r) => r.name === "no-lint-suppressions").tier, "block");
+  assert.equal(rules.find((r) => r.name === "react-no-unnecessary-effects").tier, "nudge");
 });
 
 test("no-internal-mocks: blocks relative-path mocks in test files at PreToolUse", () => {
@@ -233,13 +238,89 @@ test("no-unlinked-suppressions: blocks @ts-nocheck, @ts-ignore, biome-ignore, ox
   }
 });
 
-test("no-lint-suppressions: line-level eslint-disable-next-line and python/rust suppressions nudge at PostToolUse only", () => {
-  const targets = normalizeToolCall("Edit", {
-    file_path: "src/a.ts",
-    new_string: fx("// ", "eslint-disable-next-line no-console"),
-  });
-  assert.equal(evaluate(rules, "PreToolUse", targets).length, 0);
-  assert.equal(evaluate(rules, "PostToolUse", targets)[0]?.rule.name, "no-lint-suppressions");
+test("no-lint-suppressions: blocks line-level suppressions without https:// URL at PreToolUse across Antigravity, Claude Code, and Codex with zero collision against no-unlinked-suppressions", () => {
+  const prevDir = process.env.RULE_GATE_RULES_DIR;
+  process.env.RULE_GATE_RULES_DIR = rulesDir;
+  try {
+    const blockedCases = [
+      ["src/a.ts", fx("// ", "eslint-disable-next-line no-console"), /Root-cause fix for `eslint-disable-next-line`/],
+      ["src/a.tsx", fx("\x2f* ", "eslint-disable-next-line no-console *\x2f"), /Root-cause fix for `eslint-disable-next-line`/],
+      ["src/a.js", fx("const x = 1; // ", "eslint-disable-line no-unused-vars"), /Root-cause fix for `eslint-disable-next-line`/],
+      ["src/a.py", fx("x = 1  #", " type: ignore[assignment]"), /Root-cause fix for `type: ignore`/],
+      ["src/a.py", fx("import os  #", " noqa: F401"), /Root-cause fix for `noqa`/],
+      ["src/a.rb", fx("#", " rubocop:disable Metrics/MethodLength"), /Root-cause fix for `rubocop:disable`/],
+      ["src/a.go", fx("return nil //", "nolint:errcheck"), /Root-cause fix for `nolint`/],
+      ["src/a.rs", fx("#", "[allow(dead_code)]"), /Root-cause fix for Rust `allow\(\.\.\.\)`/],
+    ];
+    for (const [filePath, snippet, expectedHint] of blockedCases) {
+      // Zero double-firing with no-unlinked-suppressions
+      const targets = normalizeToolCall("edit_file", { Path: filePath, Replacement: snippet });
+      const hits = evaluate(rules, "PreToolUse", targets);
+      assert.equal(hits.length, 1, `Expected exactly 1 rule hit for ${filePath}: ${snippet}`);
+      assert.equal(hits[0].rule.name, "no-lint-suppressions");
+
+      // Antigravity PreToolUse deny
+      const agyOut = runHook({
+        hookEventName: "PreToolUse",
+        conversationId: "conv-lint-supp",
+        toolCall: { id: "t-ls", name: "edit_file", args: { Path: filePath, Replacement: snippet } },
+      });
+      assert.equal(agyOut.decision, "deny", `Expected Antigravity deny for ${filePath}: ${snippet}`);
+      assert.match(agyOut.reason, /no-lint-suppressions/);
+      assert.match(agyOut.reason, expectedHint);
+
+      // Claude Code PreToolUse deny
+      const claudeOut = runHook({
+        hook_event_name: "PreToolUse",
+        session_id: "sess-lint-supp",
+        tool_name: "Edit",
+        tool_input: { file_path: filePath, new_string: snippet },
+      });
+      assert.equal(claudeOut.hookSpecificOutput.permissionDecision, "deny");
+      assert.match(claudeOut.hookSpecificOutput.permissionDecisionReason, /no-lint-suppressions/);
+    }
+
+    // Codex apply_patch PreToolUse deny
+    const patch = [
+      "*** Begin Patch",
+      "*** Update File: src/app.py",
+      "@@",
+      fx("+x = 1  #", " noqa: E402"),
+      "*** End Patch",
+    ].join("\n");
+    const codexOut = runHook({
+      hook_event_name: "PreToolUse",
+      session_id: "sess-codex-lint",
+      tool_name: "apply_patch",
+      tool_input: { input: patch },
+    });
+    assert.equal(codexOut.hookSpecificOutput.permissionDecision, "deny");
+    assert.match(codexOut.hookSpecificOutput.permissionDecisionReason, /no-lint-suppressions/);
+
+    // File-wide /* eslint-disable */ fires ONLY no-unlinked-suppressions (no collision)
+    const fileWideTargets = normalizeToolCall("write_file", {
+      Path: "src/wide.ts",
+      Content: fx("\x2f* ", "eslint-disable *\x2f\nexport const v = 1;"),
+    });
+    const wideHits = evaluate(rules, "PreToolUse", fileWideTargets);
+    assert.equal(wideHits.length, 1);
+    assert.equal(wideHits[0].rule.name, "no-unlinked-suppressions");
+
+    // Linked suppressions and non-comment code are allowed
+    const allowedCases = [
+      ["src/a.ts", fx("// ", "eslint-disable-next-line no-console -- https://github.com/org/repo/issues/1")],
+      ["src/a.py", fx("x = 1  #", " noqa: E402 https://github.com/org/repo/issues/2")],
+      ["src/a.rs", fx("#", "[allow(dead_code)] // https://github.com/org/repo/issues/3")],
+      ["src/a.ts", "const cfg = { type: ignore };"],
+    ];
+    for (const [filePath, snippet] of allowedCases) {
+      const targets = normalizeToolCall("edit_file", { Path: filePath, Replacement: snippet });
+      assert.equal(evaluate(rules, "PreToolUse", targets).length, 0, `Expected allow for ${filePath}: ${snippet}`);
+    }
+  } finally {
+    if (prevDir === undefined) delete process.env.RULE_GATE_RULES_DIR;
+    else process.env.RULE_GATE_RULES_DIR = prevDir;
+  }
 });
 
 test("codex apply_patch: added lines are extracted per file and matched", () => {
@@ -411,32 +492,67 @@ test("antigravity: PreToolUse denies forbidden run_command, edit_file, and write
   }
 });
 
-test("antigravity: PostToolUse returns {} without clobbering output and logs telemetry", () => {
+test("antigravity: PostToolUse preserves tool output ({}), logs telemetry, and relays nudge via PreInvocation injectSteps", () => {
   const tmpLog = path.join(os.tmpdir(), `rule-gate-post-${process.pid}.jsonl`);
   const prevLog = process.env.RULE_GATE_LOG_PATH;
   const prevDir = process.env.RULE_GATE_RULES_DIR;
   process.env.RULE_GATE_LOG_PATH = tmpLog;
   process.env.RULE_GATE_RULES_DIR = rulesDir;
+  const convId = `conv-post-${process.pid}-${Date.now()}`;
   try {
-    const out = runHook({
+    // Clean PreInvocation with no queued nudges returns {}
+    assert.deepEqual(runHook({ hookEventName: "PreInvocation", conversationId: convId, invocationNum: 0 }), {});
+
+    const postOut = runHook({
       hookEventName: "PostToolUse",
-      conversationId: `conv-post-${process.pid}`,
+      conversationId: convId,
       toolCall: {
         id: "t4",
         name: "edit_file",
-        args: { Path: "src/a.py", Replacement: fx("x = 1  #", " noqa") },
+        args: { Path: "src/Widget.tsx", Replacement: "useEffect(() => { setCount(1); }, [props]);" },
       },
     });
-    assert.deepEqual(out, {});
+    assert.deepEqual(postOut, {});
     assert.ok(fs.existsSync(tmpLog));
     const entry = JSON.parse(fs.readFileSync(tmpLog, "utf8").trim());
-    assert.equal(entry.rule, "no-lint-suppressions");
+    assert.equal(entry.rule, "react-no-unnecessary-effects");
     assert.equal(entry.phase, "PostToolUse");
+
+    // Next PreInvocation injects the queued nudge as a systemMessage without clobbering tool output
+    const preInvOut = runHook({
+      hookEventName: "PreInvocation",
+      conversationId: convId,
+      invocationNum: 1,
+    });
+    assert.deepEqual(Object.keys(preInvOut), ["injectSteps"]);
+    assert.equal(preInvOut.injectSteps.length, 1);
+    const msg = preInvOut.injectSteps[0].systemMessage.systemMessage;
+    assert.match(msg, /react-no-unnecessary-effects/);
+    assert.match(msg, /src\/Widget\.tsx/);
+
+    // Subsequent PreInvocation has drained the queue and returns {}
+    assert.deepEqual(runHook({ hookEventName: "PreInvocation", conversationId: convId, invocationNum: 2 }), {});
   } finally {
     fs.rmSync(tmpLog, { force: true });
     process.env.RULE_GATE_LOG_PATH = prevLog;
     if (prevDir === undefined) delete process.env.RULE_GATE_RULES_DIR;
     else process.env.RULE_GATE_RULES_DIR = prevDir;
+  }
+});
+
+test("install hooks: wires Antigravity PreToolUse, PostToolUse, and PreInvocation into hooks.json", () => {
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "rule-gate-install-"));
+  try {
+    runInstallHooks({ customHome: tmpHome });
+    const agyHooks = JSON.parse(
+      fs.readFileSync(path.join(tmpHome, ".gemini", "config", "hooks.json"), "utf8"),
+    );
+    assert.ok(Array.isArray(agyHooks["rule-gate"].PreToolUse));
+    assert.ok(Array.isArray(agyHooks["rule-gate"].PostToolUse));
+    assert.ok(Array.isArray(agyHooks["rule-gate"].PreInvocation));
+    assert.match(agyHooks["rule-gate"].PreInvocation[0].command, /rule-gate\.mjs/);
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
   }
 });
 

@@ -229,6 +229,13 @@ export function runInstallHooks({ customHome = home } = {}) {
         hooks: [{ type: "command", command: ruleGateCmd, timeout: 10 }],
       },
     ],
+    PreInvocation: [
+      {
+        type: "command",
+        command: ruleGateCmd,
+        timeout: 10,
+      },
+    ],
   };
   agyData["capability-manifest"] = {
     SessionStart: [
