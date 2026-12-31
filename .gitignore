@@ -13,3 +13,4 @@ skills/standards/detectors/**/*.report.json
 /.agents/
 /.claude/
 /skills-lock.json
+/bin/equip

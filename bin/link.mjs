@@ -31,6 +31,7 @@ function shortPath(target) {
 
 const source = path.join(repoRoot, "bin", "equip.mjs");
 const binDir = globalBinDir();
+if (path.resolve(binDir) === path.resolve(repoRoot, "bin")) process.exit(0);
 const dest = path.join(binDir, "equip");
 
 let existing = null;

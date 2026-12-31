@@ -1,3 +1,8 @@
+---
+name: emil-get-creative
+description: "Turn an unformed visual vibe into researched process constraints and a seeded, live-knob generator tool instead of prompting variants."
+---
+
 # From Vibe to Tool
 
 Creative work has to produce something new, and prompting alone is bad at new — the model falls back on known patterns, the user rejects the result, asks for "a few more options", and the loop burns time and tokens without converging. The escape has two halves. **Research** turns a vibe the user can't articulate into rules they can point at — most looks people reach for were shaped by a real process, and the constraints of that process *are* the style. **A generator** then plays those rules: every variation one click, every taste decision a knob, the keeper reproducible forever. You build the tool; the tool builds the thing.
@@ -5,7 +10,7 @@ Creative work has to produce something new, and prompting alone is bad at new �
 Two neighbors to keep straight:
 
 - `emil-prototype` compares 3–5 discrete, hand-built directions for product UI behind a picker. If the question is "which of these approaches?", run `emil-prototype`.
-- `emil-build-a-tool` builds a tool aimed at a **target the user can already point at** — a reference, a screenshot, a Figma frame — and dials it in until it matches. If the user knows exactly what the output should look like, run `emil-build-a-tool`.
+- `emil-build-a-tool` ([../emil-ask-emil/references/emil-build-a-tool.md](../emil-ask-emil/references/emil-build-a-tool.md)) builds a tool aimed at a **target the user can already point at** — a reference, a screenshot, a Figma frame — and dials it in until it matches. If the user knows exactly what the output should look like, run `emil-build-a-tool`.
 
 This skill is for the user who *doesn't* know yet — they'll recognize the right thing only when they see it.
 
@@ -15,7 +20,7 @@ Walk this before doing anything:
 
 Can the user point at or precisely describe the exact output they want?
 ├── Yes → build that output directly; if it's too intricate to land by
-│         prompting, it's a matching problem → `emil-build-a-tool` skill
+│         prompting, it's a matching problem → `emil-build-a-tool` ([../emil-ask-emil/references/emil-build-a-tool.md](../emil-ask-emil/references/emil-build-a-tool.md))
 └── No
     ├── Is it product UI with a few nameable directions? → `emil-prototype` skill
     ├── Can they already state the idea as rules — a construction they could
