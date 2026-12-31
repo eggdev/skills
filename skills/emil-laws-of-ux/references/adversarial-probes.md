@@ -100,13 +100,50 @@ async () => {
       const isCB = establishesContainingBlock(style, pendingPos, cur, pendingEl);
       if (isCB) {
         if (!OVERFLOW_IGNORED_DISPLAY.has(style.display)) {
+          const scaleX = cur instanceof HTMLElement && cur.offsetWidth > 0 ? cr.width / cur.offsetWidth : 1;
+          const scaleY = cur instanceof HTMLElement && cur.offsetHeight > 0 ? cr.height / cur.offsetHeight : 1;
+          const bt = (parseFloat(style.borderTopWidth) || 0) * scaleY;
+          const br = (parseFloat(style.borderRightWidth) || 0) * scaleX;
+          const bb = (parseFloat(style.borderBottomWidth) || 0) * scaleY;
+          const bl = (parseFloat(style.borderLeftWidth) || 0) * scaleX;
+          const useClientX = cur instanceof HTMLElement && cur.clientWidth > 0 && style.overflowX !== 'clip';
+          const useClientY = cur instanceof HTMLElement && cur.clientHeight > 0 && style.overflowY !== 'clip';
+          const padLeft = useClientX ? cr.left + cur.clientLeft * scaleX : cr.left + bl;
+          const padRight = useClientX ? padLeft + cur.clientWidth * scaleX : cr.right - br;
+          const padTop = useClientY ? cr.top + cur.clientTop * scaleY : cr.top + bt;
+          const padBottom = useClientY ? padTop + cur.clientHeight * scaleY : cr.bottom - bb;
+          const ocm = String(style.overflowClipMargin || '').trim();
+          const ocmBox = ocm.includes('content-box')
+            ? 'content-box'
+            : ocm.includes('border-box')
+              ? 'border-box'
+              : 'padding-box';
+          const ocmPx = ocm ? (parseFloat(ocm.replace(/content-box|padding-box|border-box/g, '').trim()) || 0) : 0;
           if (style.overflowX !== 'visible') {
-            left = Math.max(left, cr.left);
-            right = Math.min(right, cr.right);
+            if (style.overflowX === 'clip' && ocm) {
+              const pl = (parseFloat(style.paddingLeft) || 0) * scaleX;
+              const pr = (parseFloat(style.paddingRight) || 0) * scaleX;
+              const xMin = ocmBox === 'border-box' ? cr.left : ocmBox === 'content-box' ? padLeft + pl : padLeft;
+              const xMax = ocmBox === 'border-box' ? cr.right : ocmBox === 'content-box' ? padRight - pr : padRight;
+              left = Math.max(left, xMin - ocmPx * scaleX);
+              right = Math.min(right, xMax + ocmPx * scaleX);
+            } else {
+              left = Math.max(left, padLeft);
+              right = Math.min(right, padRight);
+            }
           }
           if (style.overflowY !== 'visible') {
-            top = Math.max(top, cr.top);
-            bottom = Math.min(bottom, cr.bottom);
+            if (style.overflowY === 'clip' && ocm) {
+              const pt = (parseFloat(style.paddingTop) || 0) * scaleY;
+              const pb = (parseFloat(style.paddingBottom) || 0) * scaleY;
+              const yMin = ocmBox === 'border-box' ? cr.top : ocmBox === 'content-box' ? padTop + pt : padTop;
+              const yMax = ocmBox === 'border-box' ? cr.bottom : ocmBox === 'content-box' ? padBottom - pb : padBottom;
+              top = Math.max(top, yMin - ocmPx * scaleY);
+              bottom = Math.min(bottom, yMax + ocmPx * scaleY);
+            } else {
+              top = Math.max(top, padTop);
+              bottom = Math.min(bottom, padBottom);
+            }
           }
         }
         pendingPos = style.position;
@@ -257,10 +294,25 @@ async () => {
     (typeof el.matches === 'function' && el.matches(':disabled')) ||
     el.getAttribute('aria-disabled') === 'true';
 
-  const isSelfOrCssHidden = (el) => {
-    if (el.hidden || el.getAttribute('aria-hidden') === 'true') return true;
+  const isSelfHidden = (el) => {
+    if (el.hidden || el.inert || el.getAttribute('aria-hidden') === 'true') return true;
     const st = window.getComputedStyle(el);
     return st.display === 'none' || st.visibility !== 'visible';
+  };
+
+  const isInHiddenTree = (el) => {
+    for (let cur = el; cur; cur = cur.parentElement) {
+      if (cur.hidden || cur.inert || cur.getAttribute('aria-hidden') === 'true') return true;
+      const st = window.getComputedStyle(cur);
+      if (
+        st.display === 'none' ||
+        (cur === el && st.visibility !== 'visible') ||
+        (cur !== el && st.contentVisibility === 'hidden')
+      ) {
+        return true;
+      }
+    }
+    return false;
   };
 
   const computeAccText = (node, { isRefRoot = false, allowHiddenSubtree = false, inLabelledBy = false, skipEl = null } = {}) => {
@@ -271,10 +323,7 @@ async () => {
     if (node.nodeType !== Node.ELEMENT_NODE) return '';
     const tag = node.tagName.toLowerCase();
     if (tag === 'script' || tag === 'style' || tag === 'noscript' || tag === 'template') return '';
-    if (!isRefRoot) {
-      if (node.getAttribute('aria-hidden') === 'true') return '';
-      if (!allowHiddenSubtree && isSelfOrCssHidden(node)) return '';
-    }
+    if (!isRefRoot && !allowHiddenSubtree && isSelfHidden(node)) return '';
     if (!inLabelledBy) {
       const ids = (node.getAttribute('aria-labelledby') || '').trim().split(/\s+/).filter(Boolean);
       if (ids.length > 0) {
@@ -284,7 +333,7 @@ async () => {
           if (!ref) continue;
           const refText = computeAccText(ref, {
             isRefRoot: true,
-            allowHiddenSubtree: isSelfOrCssHidden(ref),
+            allowHiddenSubtree: allowHiddenSubtree || isInHiddenTree(ref),
             inLabelledBy: true,
             skipEl,
           });
@@ -298,7 +347,7 @@ async () => {
     if (ariaLabel) return ariaLabel;
     if (tag === 'svg') {
       const titleEl = node.querySelector(':scope > title');
-      if (titleEl && titleEl.getAttribute('aria-hidden') !== 'true') {
+      if (titleEl && (allowHiddenSubtree || titleEl.getAttribute('aria-hidden') !== 'true')) {
         const titleText = (titleEl.textContent || '').replace(/\s+/g, ' ').trim();
         if (titleText) return titleText;
       }
@@ -349,7 +398,7 @@ async () => {
         if (!ref) continue;
         const refText = computeAccText(ref, {
           isRefRoot: true,
-          allowHiddenSubtree: isSelfOrCssHidden(ref),
+          allowHiddenSubtree: isInHiddenTree(ref),
           inLabelledBy: true,
         });
         if (refText) refParts.push(refText);
@@ -364,7 +413,7 @@ async () => {
       for (const lbl of el.labels) {
         const t = computeAccText(lbl, {
           isRefRoot: true,
-          allowHiddenSubtree: isSelfOrCssHidden(lbl),
+          allowHiddenSubtree: isInHiddenTree(lbl),
           inLabelledBy: true,
           skipEl: el,
         });
@@ -474,9 +523,13 @@ async () => {
   }
 
   const centerOf = (r) => ({ x: r.left + r.width / 2, y: r.top + r.height / 2 });
-  const focusedEl = document.activeElement instanceof HTMLElement && isVisible(document.activeElement)
-    ? document.activeElement
-    : null;
+  const focusedEl =
+    document.activeElement instanceof HTMLElement &&
+    document.activeElement !== document.body &&
+    document.activeElement !== document.documentElement &&
+    isVisible(document.activeElement)
+      ? document.activeElement
+      : null;
   const isSubmitControl = (el) =>
     (el instanceof HTMLButtonElement || el instanceof HTMLInputElement) &&
     (el.type === 'submit' || el.type === 'image') &&
@@ -799,6 +852,18 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
        'flex', 'flex-direction', 'justify-content', 'align-items', 'gap', 'grid-template-columns', 'grid-template-rows', 'transition', 'animation'
      ];
      const docStyle = document.documentElement ? document.documentElement.style : null;
+     const sampleCs = document.documentElement ? nativeGetComputedStyle(document.documentElement) : null;
+     const csProto = sampleCs ? Object.getPrototypeOf(sampleCs) : Object.prototype;
+     const sampleNamedOwnKeys = sampleCs ? Object.keys(sampleCs).filter((k) => !/^\\d+$/.test(k)) : [];
+     const sampleNamedOwnSet = new Set(sampleNamedOwnKeys);
+     const isNamedOwnOnEngine = (prop) =>
+       sampleNamedOwnSet.has(prop) ||
+       Boolean(sampleCs && Object.prototype.hasOwnProperty.call(sampleCs, prop));
+     const NON_CSS_STYLE_KEYS = new Set([
+       'cssText', 'length', 'parentRule', 'item',
+       'getPropertyValue', 'getPropertyPriority', 'setProperty', 'removeProperty',
+       'constructor', 'toString', 'valueOf', 'hasOwnProperty', 'then', 'toJSON',
+     ]);
      const toKebab = (prop) => {
        const s = String(prop);
        if (s.startsWith('--')) return s;
@@ -891,7 +956,7 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
      }
      function makeFrozenStyleProxy(frozen, indexedKeys, allowMissingCustom, state) {
        const hasFullIndex = Array.isArray(indexedKeys);
-       return new Proxy(Object.create(null), {
+       return new Proxy(Object.create(csProto), {
          get(_target, prop) {
            if (prop === 'getPropertyValue') {
              return (name) => {
@@ -945,8 +1010,7 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
            }
            return undefined;
          },
-         has(_target, prop) {
-           if (prop === 'length' || prop === 'item' || prop === Symbol.iterator || prop === 'getPropertyValue' || prop === 'getPropertyPriority') return true;
+         has(target, prop) {
            if (typeof prop === 'string' && /^\\d+$/.test(prop)) {
              if (!hasFullIndex) {
                state.unverified = true;
@@ -956,19 +1020,21 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
            }
            if (typeof prop === 'string') {
              const k = toKebab(prop);
-             if (k in frozen) return true;
-             if ((docStyle && k in docStyle) || (!allowMissingCustom && k.startsWith('--'))) {
+             if (k in frozen) return !k.startsWith('--') || prop in target;
+             const isCss = !NON_CSS_STYLE_KEYS.has(prop) && Boolean((docStyle && (k in docStyle || prop in docStyle)) || k.startsWith('--'));
+             if (isCss && (!allowMissingCustom || !k.startsWith('--'))) {
                state.unverified = true;
+               return true;
              }
            }
-           return false;
+           return prop in target;
          },
          ownKeys() {
            if (!hasFullIndex) {
              state.unverified = true;
              return [];
            }
-           return indexedKeys.map((_, idx) => String(idx));
+           return [...indexedKeys.map((_, idx) => String(idx)), ...sampleNamedOwnKeys];
          },
          getOwnPropertyDescriptor(_target, prop) {
            if (typeof prop === 'string') {
@@ -978,16 +1044,19 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
                  return undefined;
                }
                if (Number(prop) < indexedKeys.length) {
-                 return { configurable: true, enumerable: true, value: indexedKeys[Number(prop)] };
+                 return { value: indexedKeys[Number(prop)], writable: false, enumerable: true, configurable: true };
                }
                return undefined;
              }
              const k = toKebab(prop);
-             if (k in frozen) {
-               return { configurable: true, enumerable: true, value: frozen[k] };
-             }
-             if ((docStyle && (k in docStyle || prop in docStyle)) || (!allowMissingCustom && k.startsWith('--'))) {
+             const isCss = !NON_CSS_STYLE_KEYS.has(prop) && Boolean((docStyle && (k in docStyle || prop in docStyle)) || k.startsWith('--'));
+             if (isCss && !(k in frozen) && (!allowMissingCustom || !k.startsWith('--'))) {
                state.unverified = true;
+               return undefined;
+             }
+             if (!isNamedOwnOnEngine(prop)) return undefined;
+             if (k in frozen) {
+               return { value: frozen[k], writable: true, enumerable: sampleNamedOwnSet.has(prop), configurable: true };
              }
            }
            return undefined;
@@ -997,11 +1066,66 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
      function buildPreSnapshot() {
        if (!document.documentElement) return { skipped: true };
        const rawSnapDoc = document.implementation.createHTMLDocument(document.title);
+       if (document.doctype) {
+         const clonedDt = rawSnapDoc.implementation.createDocumentType(
+           document.doctype.name,
+           document.doctype.publicId,
+           document.doctype.systemId,
+         );
+         if (rawSnapDoc.doctype) rawSnapDoc.replaceChild(clonedDt, rawSnapDoc.doctype);
+         else rawSnapDoc.insertBefore(clonedDt, rawSnapDoc.documentElement);
+       } else if (rawSnapDoc.doctype) {
+         rawSnapDoc.doctype.remove();
+       }
        const clonedRoot = rawSnapDoc.importNode(document.documentElement, true);
        rawSnapDoc.replaceChild(clonedRoot, rawSnapDoc.documentElement);
-       const liveEls = [document.documentElement, ...document.documentElement.querySelectorAll('*')];
-       const cloneEls = [clonedRoot, ...clonedRoot.querySelectorAll('*')];
-       if (liveEls.length !== cloneEls.length || liveEls.length > MAX_SNAP_ELEMENTS) {
+       const liveEls = [];
+       const cloneEls = [];
+       const shadowRootPairs = [];
+       let shadowCloneFailed = false;
+       const collectTree = (liveRoot, cloneRoot) => {
+         const lNodes = liveRoot === document.documentElement
+           ? [liveRoot, ...liveRoot.querySelectorAll('*')]
+           : [...liveRoot.querySelectorAll('*')];
+         const cNodes = cloneRoot === clonedRoot
+           ? [cloneRoot, ...cloneRoot.querySelectorAll('*')]
+           : [...cloneRoot.querySelectorAll('*')];
+         if (lNodes.length !== cNodes.length || liveEls.length + lNodes.length > MAX_SNAP_ELEMENTS) {
+           shadowCloneFailed = true;
+           return;
+         }
+         for (let i = 0; i < lNodes.length; i += 1) {
+           const le = lNodes[i];
+           const ce = cNodes[i];
+           liveEls.push(le);
+           cloneEls.push(ce);
+           if (le.shadowRoot) {
+             try {
+               const csr = ce.shadowRoot || ce.attachShadow({
+                 mode: 'open',
+                 delegatesFocus: Boolean(le.shadowRoot.delegatesFocus),
+                 slotAssignment: le.shadowRoot.slotAssignment || 'named',
+               });
+               if (!ce.shadowRoot) {
+                 shadowCloneFailed = true;
+                 return;
+               }
+               while (csr.firstChild) csr.removeChild(csr.firstChild);
+               for (let ci = 0; ci < le.shadowRoot.childNodes.length; ci += 1) {
+                 csr.appendChild(rawSnapDoc.importNode(le.shadowRoot.childNodes[ci], true));
+               }
+               shadowRootPairs.push([le.shadowRoot, csr]);
+               collectTree(le.shadowRoot, csr);
+               if (shadowCloneFailed) return;
+             } catch {
+               shadowCloneFailed = true;
+               return;
+             }
+           }
+         }
+       };
+       collectTree(document.documentElement, clonedRoot);
+       if (shadowCloneFailed || liveEls.length !== cloneEls.length || liveEls.length > MAX_SNAP_ELEMENTS) {
          return { skipped: true };
        }
        const copyAll = liveEls.length <= FULL_STYLE_SNAP_MAX;
@@ -1111,6 +1235,33 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
          }
          return makeFrozenStyleProxy(entry.frozen, entry.indexedKeys, copyAll, snapState);
        };
+       const wrappedCache = new WeakMap();
+       const unwrappedCache = new WeakMap();
+       const unwrapSnapValue = (v) => {
+         if (v === snapDoc) return rawSnapDoc;
+         if (v && typeof v === 'object' && unwrappedCache.has(v)) return unwrappedCache.get(v);
+         return v;
+       };
+       const wrapSnapValue = (v) => {
+         if (v === rawSnapDoc) return snapDoc;
+         if (!v || typeof v !== 'object' || 'nodeType' in v) return v;
+         if (wrappedCache.has(v)) return wrappedCache.get(v);
+         const p = new Proxy(v, {
+           get(t, k) {
+             const val = Reflect.get(t, k, t);
+             if (typeof val === 'function') {
+               return (...args) => wrapSnapValue(val.apply(t, args.map(unwrapSnapValue)));
+             }
+             return wrapSnapValue(val);
+           },
+           set(t, k, val) {
+             return Reflect.set(t, k, unwrapSnapValue(val), t);
+           },
+         });
+         wrappedCache.set(v, p);
+         unwrappedCache.set(p, v);
+         return p;
+       };
        snapDoc = new Proxy(rawSnapDoc, {
          get(target, prop) {
            if (prop === 'location') return snapLocation;
@@ -1129,17 +1280,8 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
            }
            const val = Reflect.get(target, prop, target);
            return typeof val === 'function'
-             ? (...args) => {
-                 const out = val.apply(target, args.map((a) => (a === snapDoc ? target : a)));
-                 if (out === target) return snapDoc;
-                 if (out && typeof out === 'object' && 'root' in out && out.root === target) {
-                   try {
-                     Object.defineProperty(out, 'root', { configurable: true, get: () => snapDoc });
-                   } catch {}
-                 }
-                 return out;
-               }
-             : val;
+             ? (...args) => wrapSnapValue(val.apply(target, args.map(unwrapSnapValue)))
+             : wrapSnapValue(val);
          },
        });
        const snapTop = window.top === window ? null : window.top;
@@ -1152,6 +1294,7 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
            if (prop === 'parent') return snapParent === null ? snapWin : snapParent;
            if (prop === 'location') return snapLocation;
            if (prop === 'getComputedStyle') return snapGetComputedStyle;
+           if (prop === 'Range') return function Range() { return snapDoc.createRange(); };
            if (prop === 'scrollX' || prop === 'pageXOffset') return snapScrollX;
            if (prop === 'scrollY' || prop === 'pageYOffset') return snapScrollY;
            if (prop === 'innerWidth') return snapInnerWidth;
@@ -1172,6 +1315,13 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
              const p = pcs[j];
              pKeys.push(p);
              pf[p] = pcs.getPropertyValue(p);
+           }
+           for (let j = 0; j < sampleNamedOwnKeys.length; j += 1) {
+             const rawK = sampleNamedOwnKeys[j];
+             const pk = toKebab(rawK);
+             if (docStyle && (pk in docStyle || rawK in docStyle) && !(pk in pf)) {
+               pf[pk] = pcs.getPropertyValue(pk);
+             }
            }
          }
          for (let j = 0; j < propsToCopy.length; j += 1) {
@@ -1194,6 +1344,13 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
              const p = cs[j];
              indexedKeys.push(p);
              frozen[p] = cs.getPropertyValue(p);
+           }
+           for (let j = 0; j < sampleNamedOwnKeys.length; j += 1) {
+             const rawK = sampleNamedOwnKeys[j];
+             const pk = toKebab(rawK);
+             if (docStyle && (pk in docStyle || rawK in docStyle) && !(pk in frozen)) {
+               frozen[pk] = cs.getPropertyValue(pk);
+             }
            }
          }
          for (let j = 0; j < propsToCopy.length; j += 1) {
@@ -1351,18 +1508,43 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
          });
          rawSnapDoc.getRootNode = () => snapDoc;
        } catch {}
-       const allWalker = rawSnapDoc.createTreeWalker(rawSnapDoc, NodeFilter.SHOW_ALL);
-       let wn = allWalker.nextNode();
-       while (wn) {
+       const bindTreeNodes = (rootNode) => {
+         const allWalker = rawSnapDoc.createTreeWalker(rootNode, NodeFilter.SHOW_ALL);
+         let wn = allWalker.nextNode();
+         while (wn) {
+           try {
+             Object.defineProperty(wn, 'ownerDocument', { configurable: true, get: () => snapDoc });
+             Object.defineProperty(wn, 'baseURI', { configurable: true, get: () => snapBaseUri });
+             if (typeof wn.getRootNode === 'function') {
+               const origGetRoot = wn.getRootNode.bind(wn);
+               wn.getRootNode = (opts) => {
+                 const r = origGetRoot(opts);
+                 return r === rawSnapDoc ? snapDoc : r;
+               };
+             }
+             if (wn.parentNode === rawSnapDoc) {
+               Object.defineProperty(wn, 'parentNode', { configurable: true, get: () => snapDoc });
+             }
+           } catch {}
+           wn = allWalker.nextNode();
+         }
+       };
+       bindTreeNodes(rawSnapDoc);
+       for (let si = 0; si < shadowRootPairs.length; si += 1) {
+         const [lsr, csr] = shadowRootPairs[si];
+         const sActive = lsr.activeElement ? liveToClone.get(lsr.activeElement) || null : null;
          try {
-           Object.defineProperty(wn, 'ownerDocument', { configurable: true, get: () => snapDoc });
-           Object.defineProperty(wn, 'baseURI', { configurable: true, get: () => snapBaseUri });
-           wn.getRootNode = () => snapDoc;
-           if (wn.parentNode === rawSnapDoc) {
-             Object.defineProperty(wn, 'parentNode', { configurable: true, get: () => snapDoc });
+           Object.defineProperty(csr, 'activeElement', { configurable: true, get: () => sActive });
+           Object.defineProperty(csr, 'ownerDocument', { configurable: true, get: () => snapDoc });
+           if (typeof csr.getRootNode === 'function') {
+             const origSrRoot = csr.getRootNode.bind(csr);
+             csr.getRootNode = (opts) => {
+               const r = origSrRoot(opts);
+               return r === rawSnapDoc ? snapDoc : r;
+             };
            }
          } catch {}
-         wn = allWalker.nextNode();
+         bindTreeNodes(csr);
        }
        return {
          skipped: false,
