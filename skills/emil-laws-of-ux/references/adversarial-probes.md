@@ -86,6 +86,60 @@ async () => {
     'table-column',
     'table-column-group',
   ]);
+  const linearMatrixOf = (el) => {
+    const chain = [];
+    for (let c = el; c && c.nodeType === 1; c = c.parentElement) chain.push(c);
+    chain.reverse();
+    let m = new DOMMatrix();
+    for (const node of chain) {
+      const st = window.getComputedStyle(node);
+      if (st.display === 'contents') continue;
+      if (st.rotate && st.rotate !== 'none') {
+        const parts = st.rotate.trim().split(/\s+/);
+        const toDeg = (tok) => {
+          const n = parseFloat(tok);
+          if (!Number.isFinite(n)) return 0;
+          if (tok.endsWith('rad')) return (n * 180) / Math.PI;
+          if (tok.endsWith('turn')) return n * 360;
+          if (tok.endsWith('grad')) return n * 0.9;
+          return n;
+        };
+        if (parts.length === 1) {
+          m = m.rotate(toDeg(parts[0]));
+        } else if (parts.length === 2) {
+          const axis = parts[0].toLowerCase();
+          const deg = toDeg(parts[1]);
+          if (axis === 'x') m = m.rotateAxisAngle(1, 0, 0, deg);
+          else if (axis === 'y') m = m.rotateAxisAngle(0, 1, 0, deg);
+          else m = m.rotate(deg);
+        } else if (parts.length >= 4) {
+          m = m.rotateAxisAngle(parseFloat(parts[0]) || 0, parseFloat(parts[1]) || 0, parseFloat(parts[2]) || 0, toDeg(parts[3]));
+        }
+      }
+      if (st.scale && st.scale !== 'none') {
+        const parts = st.scale.trim().split(/\s+/);
+        const parseScale = (tok) => {
+          const n = parseFloat(tok);
+          if (!Number.isFinite(n)) return 1;
+          return tok.endsWith('%') ? n / 100 : n;
+        };
+        const sx = parseScale(parts[0]);
+        const sy = parts.length >= 2 ? parseScale(parts[1]) : sx;
+        const sz = parts.length >= 3 ? parseScale(parts[2]) : 1;
+        m = m.scale(sx, sy, sz);
+      }
+      if (st.transform && st.transform !== 'none') {
+        try {
+          m = m.multiply(new DOMMatrix(st.transform));
+        } catch {}
+      }
+    }
+    m.e = 0;
+    m.f = 0;
+    m.m41 = 0;
+    m.m42 = 0;
+    return m;
+  };
   const clipRectToAncestors = (rect, startEl) => {
     let left = rect.left;
     let top = rect.top;
@@ -99,50 +153,100 @@ async () => {
       const cr = cur.getBoundingClientRect();
       const isCB = establishesContainingBlock(style, pendingPos, cur, pendingEl);
       if (isCB) {
-        if (!OVERFLOW_IGNORED_DISPLAY.has(style.display)) {
-          const scaleX = cur instanceof HTMLElement && cur.offsetWidth > 0 ? cr.width / cur.offsetWidth : 1;
-          const scaleY = cur instanceof HTMLElement && cur.offsetHeight > 0 ? cr.height / cur.offsetHeight : 1;
-          const bt = (parseFloat(style.borderTopWidth) || 0) * scaleY;
-          const br = (parseFloat(style.borderRightWidth) || 0) * scaleX;
-          const bb = (parseFloat(style.borderBottomWidth) || 0) * scaleY;
-          const bl = (parseFloat(style.borderLeftWidth) || 0) * scaleX;
+        if (
+          !OVERFLOW_IGNORED_DISPLAY.has(style.display) &&
+          (style.overflowX !== 'visible' || style.overflowY !== 'visible')
+        ) {
+          const ow = cur instanceof HTMLElement && cur.offsetWidth > 0 ? cur.offsetWidth : cr.width;
+          const oh = cur instanceof HTMLElement && cur.offsetHeight > 0 ? cur.offsetHeight : cr.height;
+          const rawBt = parseFloat(style.borderTopWidth) || 0;
+          const rawBr = parseFloat(style.borderRightWidth) || 0;
+          const rawBb = parseFloat(style.borderBottomWidth) || 0;
+          const rawBl = parseFloat(style.borderLeftWidth) || 0;
           const useClientX = cur instanceof HTMLElement && cur.clientWidth > 0 && style.overflowX !== 'clip';
           const useClientY = cur instanceof HTMLElement && cur.clientHeight > 0 && style.overflowY !== 'clip';
-          const padLeft = useClientX ? cr.left + cur.clientLeft * scaleX : cr.left + bl;
-          const padRight = useClientX ? padLeft + cur.clientWidth * scaleX : cr.right - br;
-          const padTop = useClientY ? cr.top + cur.clientTop * scaleY : cr.top + bt;
-          const padBottom = useClientY ? padTop + cur.clientHeight * scaleY : cr.bottom - bb;
-          const ocm = String(style.overflowClipMargin || '').trim();
+          const localPadL = useClientX ? cur.clientLeft : rawBl;
+          const localPadR = useClientX ? localPadL + cur.clientWidth : ow - rawBr;
+          const localPadT = useClientY ? cur.clientTop : rawBt;
+          const localPadB = useClientY ? localPadT + cur.clientHeight : oh - rawBb;
+          const ocm =
+            style.overflowX === 'clip' && style.overflowY === 'clip'
+              ? String(style.overflowClipMargin || '').trim()
+              : '';
           const ocmBox = ocm.includes('content-box')
             ? 'content-box'
             : ocm.includes('border-box')
               ? 'border-box'
               : 'padding-box';
           const ocmPx = ocm ? (parseFloat(ocm.replace(/content-box|padding-box|border-box/g, '').trim()) || 0) : 0;
+          let lx0 = 0;
+          let lx1 = ow;
+          let ly0 = 0;
+          let ly1 = oh;
           if (style.overflowX !== 'visible') {
-            if (style.overflowX === 'clip' && ocm) {
-              const pl = (parseFloat(style.paddingLeft) || 0) * scaleX;
-              const pr = (parseFloat(style.paddingRight) || 0) * scaleX;
-              const xMin = ocmBox === 'border-box' ? cr.left : ocmBox === 'content-box' ? padLeft + pl : padLeft;
-              const xMax = ocmBox === 'border-box' ? cr.right : ocmBox === 'content-box' ? padRight - pr : padRight;
-              left = Math.max(left, xMin - ocmPx * scaleX);
-              right = Math.min(right, xMax + ocmPx * scaleX);
+            if (ocm) {
+              const pl = parseFloat(style.paddingLeft) || 0;
+              const pr = parseFloat(style.paddingRight) || 0;
+              const xMin = ocmBox === 'border-box' ? 0 : ocmBox === 'content-box' ? localPadL + pl : localPadL;
+              const xMax = ocmBox === 'border-box' ? ow : ocmBox === 'content-box' ? localPadR - pr : localPadR;
+              lx0 = xMin - ocmPx;
+              lx1 = xMax + ocmPx;
             } else {
-              left = Math.max(left, padLeft);
-              right = Math.min(right, padRight);
+              lx0 = localPadL;
+              lx1 = localPadR;
             }
           }
           if (style.overflowY !== 'visible') {
-            if (style.overflowY === 'clip' && ocm) {
-              const pt = (parseFloat(style.paddingTop) || 0) * scaleY;
-              const pb = (parseFloat(style.paddingBottom) || 0) * scaleY;
-              const yMin = ocmBox === 'border-box' ? cr.top : ocmBox === 'content-box' ? padTop + pt : padTop;
-              const yMax = ocmBox === 'border-box' ? cr.bottom : ocmBox === 'content-box' ? padBottom - pb : padBottom;
-              top = Math.max(top, yMin - ocmPx * scaleY);
-              bottom = Math.min(bottom, yMax + ocmPx * scaleY);
+            if (ocm) {
+              const pt = parseFloat(style.paddingTop) || 0;
+              const pb = parseFloat(style.paddingBottom) || 0;
+              const yMin = ocmBox === 'border-box' ? 0 : ocmBox === 'content-box' ? localPadT + pt : localPadT;
+              const yMax = ocmBox === 'border-box' ? oh : ocmBox === 'content-box' ? localPadB - pb : localPadB;
+              ly0 = yMin - ocmPx;
+              ly1 = yMax + ocmPx;
             } else {
-              top = Math.max(top, padTop);
-              bottom = Math.min(bottom, padBottom);
+              ly0 = localPadT;
+              ly1 = localPadB;
+            }
+          }
+          const m = linearMatrixOf(cur);
+          const pt = (x, y) => ({ x: m.a * x + m.c * y, y: m.b * x + m.d * y });
+          const bPts = [pt(0, 0), pt(ow, 0), pt(ow, oh), pt(0, oh)];
+          const cPts = [pt(lx0, ly0), pt(lx1, ly0), pt(lx1, ly1), pt(lx0, ly1)];
+          const bMinX = Math.min(...bPts.map((q) => q.x));
+          const bMaxX = Math.max(...bPts.map((q) => q.x));
+          const bMinY = Math.min(...bPts.map((q) => q.y));
+          const bMaxY = Math.max(...bPts.map((q) => q.y));
+          const cMinX = Math.min(...cPts.map((q) => q.x));
+          const cMaxX = Math.max(...cPts.map((q) => q.x));
+          const cMinY = Math.min(...cPts.map((q) => q.y));
+          const cMaxY = Math.max(...cPts.map((q) => q.y));
+          const kx = bMaxX > bMinX ? cr.width / (bMaxX - bMinX) : 1;
+          const ky = bMaxY > bMinY ? cr.height / (bMaxY - bMinY) : 1;
+          const mappedLeft = cr.left + (cMinX - bMinX) * kx;
+          const mappedRight = cr.left + (cMaxX - bMinX) * kx;
+          const mappedTop = cr.top + (cMinY - bMinY) * ky;
+          const mappedBottom = cr.top + (cMaxY - bMinY) * ky;
+          if (style.overflowX !== 'visible' && style.overflowY !== 'visible') {
+            left = Math.max(left, mappedLeft);
+            right = Math.min(right, mappedRight);
+            top = Math.max(top, mappedTop);
+            bottom = Math.min(bottom, mappedBottom);
+          } else if (style.overflowX !== 'visible') {
+            if (Math.abs(m.b) > Math.abs(m.a)) {
+              top = Math.max(top, mappedTop);
+              bottom = Math.min(bottom, mappedBottom);
+            } else {
+              left = Math.max(left, mappedLeft);
+              right = Math.min(right, mappedRight);
+            }
+          } else {
+            if (Math.abs(m.c) > Math.abs(m.d)) {
+              left = Math.max(left, mappedLeft);
+              right = Math.min(right, mappedRight);
+            } else {
+              top = Math.max(top, mappedTop);
+              bottom = Math.min(bottom, mappedBottom);
             }
           }
         }
@@ -1284,6 +1388,13 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
              : wrapSnapValue(val);
          },
        });
+       const SnapRange = function Range() {
+         return snapDoc.createRange();
+       };
+       if (typeof window.Range === 'function') {
+         SnapRange.prototype = window.Range.prototype;
+         Object.setPrototypeOf(SnapRange, window.Range);
+       }
        const snapTop = window.top === window ? null : window.top;
        const snapParent = window.parent === window ? null : window.parent;
        snapWin = new Proxy(window, {
@@ -1294,7 +1405,7 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
            if (prop === 'parent') return snapParent === null ? snapWin : snapParent;
            if (prop === 'location') return snapLocation;
            if (prop === 'getComputedStyle') return snapGetComputedStyle;
-           if (prop === 'Range') return function Range() { return snapDoc.createRange(); };
+           if (prop === 'Range') return SnapRange;
            if (prop === 'scrollX' || prop === 'pageXOffset') return snapScrollX;
            if (prop === 'scrollY' || prop === 'pageYOffset') return snapScrollY;
            if (prop === 'innerWidth') return snapInnerWidth;
@@ -1536,6 +1647,15 @@ async function measureDohertyFeedback(page, triggerLocator, feedbackPredicate, a
          try {
            Object.defineProperty(csr, 'activeElement', { configurable: true, get: () => sActive });
            Object.defineProperty(csr, 'ownerDocument', { configurable: true, get: () => snapDoc });
+           Object.defineProperty(csr, 'baseURI', { configurable: true, get: () => snapBaseUri });
+           csr.elementFromPoint = () => {
+             snapState.unverified = true;
+             return null;
+           };
+           csr.elementsFromPoint = () => {
+             snapState.unverified = true;
+             return [];
+           };
            if (typeof csr.getRootNode === 'function') {
              const origSrRoot = csr.getRootNode.bind(csr);
              csr.getRootNode = (opts) => {
